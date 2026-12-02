@@ -1,0 +1,531 @@
+import { jsPDF } from 'jspdf';
+import type { CanvasObject, GraphObject, NotebookDocument, SimulationObject } from '../types/canvas';
+import { drawPaperBackground, drawStroke, getDocumentBounds, getTemplateColors } from './renderer';
+import { drawGraphToCanvas } from './graphRenderer';
+import { getDefaultParams, getSimulationById } from '../simulations/registry';
+import {
+  createBuiltSimState,
+  DEFAULT_BUILDER_CONFIG,
+  drawBuiltSim,
+  stepBuiltSim,
+  USER_BUILT_SIM_ID,
+} from '../simulations/builder';
+
+export type StaticExportFormat = 'png' | 'jpeg' | 'webp' | 'svg' | 'pdf' | 'markdown' | 'html' | 'json';
+
+function downloadBlob(blob: Blob, filename: string) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
+}
+
+function loadImage(src: string): Promise<HTMLImageElement | null> {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => resolve(img);
+    img.onerror = () => resolve(null);
+    img.src = src;
+  });
+}
+
+/**
+ * Renders the entire notebook (background, strokes, images, text, LaTeX equations,
+ * and either paused or live-stepped simulation canvases) into a target 2D canvas.
+ */
+async function compositeDocumentToCanvas(
+  doc: NotebookDocument,
+  canvas: HTMLCanvasElement,
+  scale: number,
+  includeBg: boolean,
+  simStates: Map<string, any>,
+  imageCache: Map<string, HTMLImageElement | null>,
+  graphTimeSec = 0
+) {
+  const bounds = getDocumentBounds(doc);
+  const worldW = Math.max(400, bounds.maxX - bounds.minX);
+  const worldH = Math.max(300, bounds.maxY - bounds.minY);
+
+  if (canvas.width !== Math.round(worldW * scale) || canvas.height !== Math.round(worldH * scale)) {
+    canvas.width = Math.round(worldW * scale);
+    canvas.height = Math.round(worldH * scale);
+  }
+
+  const ctx = canvas.getContext('2d')!;
+  ctx.save();
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+  if (includeBg) {
+    drawPaperBackground(ctx, canvas.width, canvas.height, doc, {
+      x: -bounds.minX * scale,
+      y: -bounds.minY * scale,
+      zoom: scale,
+    });
+  }
+
+  ctx.scale(scale, scale);
+  ctx.translate(-bounds.minX, -bounds.minY);
+
+  const visibleLayers = doc.layers.filter((l) => l.visible);
+
+  for (const layer of visibleLayers) {
+    // 1. Objects on this layer
+    const objs = doc.objects.filter((o) => o.layerId === layer.id);
+    for (const obj of objs) {
+      ctx.save();
+      ctx.globalAlpha = layer.opacity;
+      if (obj.type === 'image') {
+        let img = imageCache.get(obj.src);
+        if (img === undefined) {
+          img = await loadImage(obj.src);
+          imageCache.set(obj.src, img);
+        }
+        if (img) {
+          ctx.drawImage(img, obj.x, obj.y, obj.width, obj.height);
+        }
+      } else if (obj.type === 'video') {
+        // Capture current paused frame if a video element exists in DOM, else render card
+        const vidEl = document.querySelector(`video[data-obj-id="${obj.id}"]`) as HTMLVideoElement | null;
+        if (vidEl && vidEl.readyState >= 2) {
+          ctx.drawImage(vidEl, obj.x, obj.y, obj.width, obj.height);
+        } else {
+          ctx.fillStyle = '#0f172a';
+          ctx.fillRect(obj.x, obj.y, obj.width, obj.height);
+          ctx.strokeStyle = '#38bdf8';
+          ctx.strokeRect(obj.x, obj.y, obj.width, obj.height);
+          ctx.fillStyle = '#e2e8f0';
+          ctx.font = '14px sans-serif';
+          ctx.fillText(`Video: ${obj.originalFilename}`, obj.x + 14, obj.y + 30);
+        }
+      } else if (obj.type === 'file') {
+        ctx.fillStyle = '#1e293b';
+        ctx.fillRect(obj.x, obj.y, obj.width, obj.height);
+        ctx.strokeStyle = '#64748b';
+        ctx.strokeRect(obj.x, obj.y, obj.width, obj.height);
+        ctx.fillStyle = '#f8fafc';
+        ctx.font = 'bold 13px sans-serif';
+        ctx.fillText(`📎 ${obj.originalFilename}`, obj.x + 12, obj.y + 34);
+        ctx.fillStyle = '#94a3b8';
+        ctx.font = '11px monospace';
+        ctx.fillText(obj.mimeType || 'Attachment', obj.x + 12, obj.y + 56);
+      } else if (obj.type === 'text') {
+        if (obj.background) {
+          ctx.fillStyle = obj.background;
+          ctx.fillRect(obj.x, obj.y, obj.width, obj.height);
+        }
+        ctx.fillStyle = obj.color;
+        ctx.font = `${obj.fontSize}px sans-serif`;
+        const lines = obj.text.split('\n');
+        lines.forEach((line, idx) => {
+          ctx.fillText(line, obj.x + 10, obj.y + obj.fontSize + 8 + idx * (obj.fontSize * 1.35));
+        });
+      } else if (obj.type === 'math') {
+        ctx.fillStyle = obj.background || 'rgba(15, 23, 42, 0.78)';
+        ctx.fillRect(obj.x, obj.y, obj.width, obj.height);
+        ctx.strokeStyle = 'rgba(56, 189, 248, 0.35)';
+        ctx.lineWidth = 1;
+        ctx.strokeRect(obj.x, obj.y, obj.width, obj.height);
+        ctx.fillStyle = obj.color || '#f1f5f9';
+        ctx.font = `italic ${Math.min(20, obj.fontSize)}px Georgia, serif`;
+        ctx.fillText(obj.latex, obj.x + 14, obj.y + obj.height * 0.58, obj.width - 28);
+      } else if (obj.type === 'simulation') {
+        renderSimulationObjectToCtx(ctx, obj, simStates);
+      } else if (obj.type === 'graph') {
+        renderGraphObjectToCtx(ctx, obj, graphTimeSec);
+      } else if (obj.type === 'desmos') {
+        ctx.fillStyle = '#0f172a';
+        ctx.fillRect(obj.x, obj.y, obj.width, obj.height);
+        ctx.strokeStyle = '#34d399';
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(obj.x, obj.y, obj.width, obj.height);
+        ctx.fillStyle = '#1e293b';
+        ctx.fillRect(obj.x, obj.y, obj.width, 28);
+        ctx.fillStyle = '#6ee7b7';
+        ctx.font = 'bold 12px sans-serif';
+        ctx.fillText(`Desmos ${obj.dimension.toUpperCase()}: ${obj.title}`, obj.x + 10, obj.y + 18);
+        ctx.fillStyle = '#94a3b8';
+        ctx.font = '11px monospace';
+        ctx.fillText(obj.url, obj.x + 12, obj.y + 52, obj.width - 24);
+      }
+      ctx.restore();
+    }
+
+    // 2. Strokes on this layer
+    const strokes = doc.strokes.filter((s) => s.layerId === layer.id);
+    for (const s of strokes) {
+      drawStroke(ctx, s, layer.opacity);
+    }
+  }
+
+  ctx.restore();
+}
+
+function renderGraphObjectToCtx(ctx: CanvasRenderingContext2D, obj: GraphObject, timeSec: number) {
+  ctx.fillStyle = '#0f172a';
+  ctx.fillRect(obj.x, obj.y, obj.width, obj.height);
+  ctx.strokeStyle = '#334155';
+  ctx.lineWidth = 1.5;
+  ctx.strokeRect(obj.x, obj.y, obj.width, obj.height);
+
+  const headerH = 28;
+  ctx.fillStyle = '#1e293b';
+  ctx.fillRect(obj.x, obj.y, obj.width, headerH);
+  ctx.fillStyle = '#e2e8f0';
+  ctx.font = 'bold 12px sans-serif';
+  ctx.fillText(`${obj.title} (${obj.dimension.toUpperCase()})`, obj.x + 10, obj.y + 18);
+
+  const gw = Math.max(60, obj.width);
+  const gh = Math.max(60, obj.height - headerH);
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(obj.x, obj.y + headerH, gw, gh);
+  ctx.clip();
+  ctx.translate(obj.x, obj.y + headerH);
+  drawGraphToCanvas(ctx, gw, gh, obj, timeSec);
+  ctx.restore();
+}
+
+function renderSimulationObjectToCtx(
+  ctx: CanvasRenderingContext2D,
+  obj: SimulationObject,
+  simStates: Map<string, any>
+) {
+  const isUserBuilt = obj.simId === USER_BUILT_SIM_ID;
+  const builderCfg = obj.builderConfig || DEFAULT_BUILDER_CONFIG;
+  const def = isUserBuilt ? undefined : getSimulationById(obj.simId);
+  if (!isUserBuilt && !def) return;
+
+  // Card frame
+  ctx.fillStyle = '#0f172a';
+  ctx.fillRect(obj.x, obj.y, obj.width, obj.height);
+  ctx.strokeStyle = '#334155';
+  ctx.lineWidth = 1.5;
+  ctx.strokeRect(obj.x, obj.y, obj.width, obj.height);
+
+  // Header bar
+  const headerH = 28;
+  ctx.fillStyle = '#1e293b';
+  ctx.fillRect(obj.x, obj.y, obj.width, headerH);
+  ctx.fillStyle = '#e2e8f0';
+  ctx.font = 'bold 12px sans-serif';
+  ctx.fillText(obj.title || def?.title || 'Simulation', obj.x + 10, obj.y + 18);
+
+  // Simulation viewport
+  const simW = Math.max(60, obj.width);
+  const simH = Math.max(60, obj.height - headerH);
+  const numericParams: Record<string, number> = {
+    ...(isUserBuilt
+      ? Object.fromEntries(builderCfg.params.map((p) => [p.key, p.defaultValue]))
+      : getDefaultParams(def!)),
+  };
+  for (const [k, v] of Object.entries(obj.params || {})) {
+    if (typeof v === 'number') numericParams[k] = v;
+  }
+
+  let st = simStates.get(obj.id);
+  if (!st) {
+    st = isUserBuilt ? createBuiltSimState(builderCfg) : def!.createState(numericParams, obj.customCode);
+    simStates.set(obj.id, st);
+  }
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(obj.x, obj.y + headerH, simW, simH);
+  ctx.clip();
+  ctx.translate(obj.x, obj.y + headerH);
+  if (isUserBuilt) drawBuiltSim(ctx, simW, simH, st, numericParams, builderCfg);
+  else def!.draw(ctx, simW, simH, st, numericParams, obj.customCode);
+  ctx.restore();
+}
+
+export async function exportStaticDocument(
+  doc: NotebookDocument,
+  format: StaticExportFormat,
+  options: {
+    scale?: number;
+    includeBg?: boolean;
+    seamless?: boolean;
+    pageWidthIn?: number;
+    pageHeightIn?: number;
+    liveSimStates?: Map<string, any>;
+  } = {}
+) {
+  const scale = options.scale ?? 2;
+  const includeBg = options.includeBg ?? true;
+  const seamless = options.seamless ?? doc.seamlessExport ?? false;
+  const pageWidthIn = options.pageWidthIn ?? doc.pageWidthIn ?? 8.5;
+  const pageHeightIn = options.pageHeightIn ?? doc.pageHeightIn ?? 11;
+  const safeTitle = (doc.title || 'axiomboard-note').replace(/[^a-zA-Z0-9_-]+/g, '_');
+
+  if (format === 'json') {
+    const blob = new Blob([JSON.stringify(doc, null, 2)], { type: 'application/json' });
+    downloadBlob(blob, `${safeTitle}.axiom.json`);
+    return;
+  }
+
+  if (format === 'markdown') {
+    const lines: string[] = [`# ${doc.title}\n`];
+    for (const o of doc.objects) {
+      if (o.type === 'text') lines.push(o.text + '\n');
+      else if (o.type === 'math') lines.push(`$$\n${o.latex}\n$$\n`);
+      else if (o.type === 'image') lines.push(`![${o.originalFilename || o.alt || 'Image'}](${o.src})\n`);
+      else if (o.type === 'video') lines.push(`[Video: ${o.originalFilename}](${o.src})\n`);
+      else if (o.type === 'file') lines.push(`[Attachment: ${o.originalFilename}](${o.src})\n`);
+      else if (o.type === 'simulation') {
+        const def = getSimulationById(o.simId);
+        lines.push(`### Simulation: ${o.title}\n`);
+        if (def?.equationLatex) lines.push(`$$\n${def.equationLatex}\n$$\n`);
+        lines.push('```json\n' + JSON.stringify(o.params, null, 2) + '\n```\n');
+      } else if (o.type === 'graph') {
+        lines.push(`### Graph (${o.dimension.toUpperCase()}): ${o.title}\nPrompt: \`${o.prompt}\`\n`);
+      } else if (o.type === 'desmos') {
+        lines.push(`### Desmos ${o.dimension.toUpperCase()}: [${o.title}](${o.url})\n`);
+      }
+    }
+    downloadBlob(new Blob([lines.join('\n')], { type: 'text/markdown;charset=utf-8' }), `${safeTitle}.md`);
+    return;
+  }
+
+  if (format === 'html') {
+    const bodyParts = doc.objects
+      .map((o: CanvasObject) => {
+        if (o.type === 'math') return `<div class="math-block">\\[${o.latex}\\]</div>`;
+        if (o.type === 'text') return `<p>${o.text.replace(/\n/g, '<br/>')}</p>`;
+        if (o.type === 'image') return `<figure><img src="${o.src}" style="max-width:100%"/><figcaption>${o.originalFilename || ''}</figcaption></figure>`;
+        if (o.type === 'video') return `<video controls src="${o.src}" style="max-width:100%"></video>`;
+        if (o.type === 'simulation') return `<div class="sim"><strong>Simulation: ${o.title}</strong><pre>${JSON.stringify(o.params, null, 2)}</pre></div>`;
+        if (o.type === 'graph') return `<div class="sim"><strong>Graph (${o.dimension.toUpperCase()}): ${o.title}</strong><p>${o.prompt}</p></div>`;
+        if (o.type === 'desmos') return `<div class="sim"><strong>Desmos ${o.dimension.toUpperCase()}: ${o.title}</strong><iframe src="${o.embedUrl}" width="100%" height="360"></iframe></div>`;
+        return `<p>Attachment: <a href="${o.src}">${o.originalFilename}</a></p>`;
+      })
+      .join('\n');
+
+    const html = `<!doctype html><html><head><meta charset="utf-8"><title>${doc.title}</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.22/dist/katex.min.css">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.22/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.22/dist/contrib/auto-render.min.js" onload="renderMathInElement(document.body);"></script>
+<style>body{font-family:system-ui,sans-serif;max-width:960px;margin:2rem auto;padding:0 1rem;background:#0b1120;color:#e2e8f0} .math-block,.sim{background:#1e293b;padding:1rem;border-radius:8px;margin:1rem 0}</style>
+</head><body><h1>${doc.title}</h1>${bodyParts}</body></html>`;
+    downloadBlob(new Blob([html], { type: 'text/html;charset=utf-8' }), `${safeTitle}.html`);
+    return;
+  }
+
+  if (format === 'svg') {
+    const bounds = getDocumentBounds(doc);
+    const w = Math.max(400, bounds.maxX - bounds.minX);
+    const h = Math.max(300, bounds.maxY - bounds.minY);
+    const { bg } = getTemplateColors(doc.template);
+    const paths = doc.strokes
+      .map((s) => {
+        if (s.points.length < 2) return '';
+        const d = s.points
+          .map((pt, i) => `${i === 0 ? 'M' : 'L'} ${(pt.x - bounds.minX).toFixed(1)} ${(pt.y - bounds.minY).toFixed(1)}`)
+          .join(' ');
+        return `<path d="${d}" fill="none" stroke="${s.color}" stroke-width="${s.size}" stroke-opacity="${s.opacity}" stroke-linecap="round" stroke-linejoin="round" />`;
+      })
+      .join('\n');
+
+    const texts = doc.objects
+      .map((o) => {
+        const x = (o.x - bounds.minX).toFixed(1);
+        const y = (o.y - bounds.minY + 24).toFixed(1);
+        if (o.type === 'text') {
+          return `<text x="${x}" y="${y}" fill="${o.color}" font-size="${o.fontSize}" font-family="sans-serif">${o.text.replace(/&/g, '&amp;').replace(/</g, '&lt;')}</text>`;
+        }
+        if (o.type === 'math') {
+          return `<text x="${x}" y="${y}" fill="${o.color}" font-size="16" font-family="serif" font-style="italic">${o.latex.replace(/&/g, '&amp;').replace(/</g, '&lt;')}</text>`;
+        }
+        return '';
+      })
+      .join('\n');
+
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">
+${includeBg ? `<rect width="100%" height="100%" fill="${bg}" />` : ''}
+${paths}
+${texts}
+</svg>`;
+    downloadBlob(new Blob([svg], { type: 'image/svg+xml;charset=utf-8' }), `${safeTitle}.svg`);
+    return;
+  }
+
+  // Raster formats (PNG, JPEG, WebP, PDF) — uses paused simulation state!
+  const exportDoc: NotebookDocument = { ...doc, seamlessExport: seamless };
+  const canvas = document.createElement('canvas');
+  const simStates = new Map<string, any>(options.liveSimStates || []);
+  const imgCache = new Map<string, HTMLImageElement | null>();
+  await compositeDocumentToCanvas(exportDoc, canvas, scale, includeBg, simStates, imgCache);
+
+  if (format === 'pdf') {
+    if (seamless) {
+      // Seamless single continuous PDF without page borders/separators
+      const wIn = Math.max(2, pageWidthIn);
+      const hIn = (canvas.height / canvas.width) * wIn;
+      const pdf = new jsPDF({
+        orientation: wIn >= hIn ? 'l' : 'p',
+        unit: 'in',
+        format: [wIn, hIn],
+      });
+      pdf.addImage(canvas.toDataURL('image/png'), 'PNG', 0, 0, wIn, hIn);
+      pdf.save(`${safeTitle}.pdf`);
+      return;
+    }
+
+    // Standard multi-page PDF with exact chosen physical page size (8.5x11 default) & borders/separators
+    const orient = pageWidthIn >= pageHeightIn ? 'l' : 'p';
+    const pdf = new jsPDF({
+      orientation: orient,
+      unit: 'in',
+      format: [pageWidthIn, pageHeightIn],
+    });
+    const margin = 0.25;
+    const innerW = Math.max(1, pageWidthIn - margin * 2);
+    const innerH = Math.max(1, pageHeightIn - margin * 2);
+    const slicePxH = Math.max(100, Math.round((canvas.width * innerH) / innerW));
+    const totalPages = Math.max(1, Math.ceil(canvas.height / slicePxH));
+
+    for (let p = 0; p < totalPages; p++) {
+      if (p > 0) pdf.addPage([pageWidthIn, pageHeightIn], orient);
+      const sy = p * slicePxH;
+      const sh = Math.min(slicePxH, canvas.height - sy);
+      const sliceCanvas = document.createElement('canvas');
+      sliceCanvas.width = canvas.width;
+      sliceCanvas.height = sh;
+      const sctx = sliceCanvas.getContext('2d')!;
+      sctx.drawImage(canvas, 0, sy, canvas.width, sh, 0, 0, canvas.width, sh);
+
+      const drawH = (sh / canvas.width) * innerW;
+      pdf.addImage(sliceCanvas.toDataURL('image/png'), 'PNG', margin, margin, innerW, drawH);
+
+      // Subtle page border & footer separator
+      pdf.setDrawColor(148, 163, 184);
+      pdf.setLineWidth(0.012);
+      pdf.rect(margin, margin, innerW, innerH);
+      pdf.setFontSize(8);
+      pdf.setTextColor(120, 130, 145);
+      pdf.text(`${doc.title} — Page ${p + 1} of ${totalPages}`, margin, pageHeightIn - 0.1);
+    }
+
+    pdf.save(`${safeTitle}.pdf`);
+    return;
+  }
+
+  const mime =
+    format === 'jpeg' ? 'image/jpeg' : format === 'webp' ? 'image/webp' : 'image/png';
+  const blob = await new Promise<Blob | null>((res) => canvas.toBlob(res, mime, 0.94));
+  if (blob) {
+    downloadBlob(blob, `${safeTitle}.${format === 'jpeg' ? 'jpg' : format}`);
+  }
+}
+
+/**
+ * Exports a video by running all simulations on the canvas for the user-requested duration!
+ */
+export async function exportSimulationVideo(
+  doc: NotebookDocument,
+  options: {
+    durationSec: number;
+    fps: number;
+    scale: number;
+    resetToZero: boolean;
+    onProgress: (pct: number) => void;
+  }
+): Promise<void> {
+  const { durationSec, fps, scale, resetToZero, onProgress } = options;
+  const safeTitle = (doc.title || 'axiomboard-sim').replace(/[^a-zA-Z0-9_-]+/g, '_');
+
+  const canvas = document.createElement('canvas');
+  const simStates = new Map<string, any>();
+  const imgCache = new Map<string, HTMLImageElement | null>();
+
+  // Initialize states for every simulation on the canvas
+  const simObjs = doc.objects.filter((o): o is SimulationObject => o.type === 'simulation');
+  for (const sObj of simObjs) {
+    if (sObj.simId === USER_BUILT_SIM_ID) {
+      simStates.set(sObj.id, createBuiltSimState(sObj.builderConfig || DEFAULT_BUILDER_CONFIG));
+      continue;
+    }
+    const def = getSimulationById(sObj.simId);
+    if (!def) continue;
+    const numericParams: Record<string, number> = { ...getDefaultParams(def) };
+    for (const [k, v] of Object.entries(sObj.params || {})) {
+      if (typeof v === 'number') numericParams[k] = v;
+    }
+    simStates.set(sObj.id, def.createState(numericParams, sObj.customCode));
+  }
+
+  // Render first frame to establish canvas dimensions
+  await compositeDocumentToCanvas(doc, canvas, scale, true, simStates, imgCache);
+
+  const mimeCandidates = [
+    'video/webm;codecs=vp9',
+    'video/webm;codecs=vp8',
+    'video/webm',
+    'video/mp4',
+  ];
+  const mimeType = mimeCandidates.find((m) => MediaRecorder.isTypeSupported(m)) || 'video/webm';
+
+  const stream = canvas.captureStream(fps);
+  const recorder = new MediaRecorder(stream, {
+    mimeType,
+    videoBitsPerSecond: 6_000_000,
+  });
+
+  const chunks: BlobPart[] = [];
+  recorder.ondataavailable = (ev) => {
+    if (ev.data && ev.data.size > 0) chunks.push(ev.data);
+  };
+
+  const stopped = new Promise<void>((resolve) => {
+    recorder.onstop = () => resolve();
+  });
+
+  recorder.start(250);
+
+  const totalFrames = Math.max(1, Math.round(durationSec * fps));
+  const dt = 1 / fps;
+  void resetToZero;
+
+  for (let frame = 0; frame < totalFrames; frame++) {
+    for (const sObj of simObjs) {
+      const st = simStates.get(sObj.id);
+      if (!st) continue;
+      if (sObj.simId === USER_BUILT_SIM_ID) {
+        const cfg = sObj.builderConfig || DEFAULT_BUILDER_CONFIG;
+        const numericParams: Record<string, number> = Object.fromEntries(
+          cfg.params.map((p) => [p.key, p.defaultValue])
+        );
+        for (const [k, v] of Object.entries(sObj.params || {})) {
+          if (typeof v === 'number') numericParams[k] = v;
+        }
+        stepBuiltSim(st, dt * (sObj.speed || 1), numericParams, cfg);
+        continue;
+      }
+      const def = getSimulationById(sObj.simId);
+      if (!def) continue;
+      const numericParams: Record<string, number> = { ...getDefaultParams(def) };
+      for (const [k, v] of Object.entries(sObj.params || {})) {
+        if (typeof v === 'number') numericParams[k] = v;
+      }
+      def.step(st, dt * (sObj.speed || 1), numericParams, sObj.customCode);
+    }
+
+    await compositeDocumentToCanvas(doc, canvas, scale, true, simStates, imgCache, frame * dt);
+    onProgress(Math.min(99, Math.round(((frame + 1) / totalFrames) * 100)));
+
+    // Pace frames near real-time so MediaRecorder timestamps match durationSec
+    await new Promise((r) => setTimeout(r, Math.max(4, Math.round(1000 / fps) - 2)));
+  }
+
+  recorder.stop();
+  await stopped;
+  onProgress(100);
+
+  const ext = mimeType.includes('mp4') ? 'mp4' : 'webm';
+  const blob = new Blob(chunks, { type: mimeType });
+  downloadBlob(blob, `${safeTitle}_${durationSec}s.${ext}`);
+}

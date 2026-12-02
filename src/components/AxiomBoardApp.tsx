@@ -1,0 +1,1430 @@
+'use client';
+
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  Atom,
+  Undo2,
+  Redo2,
+  Camera,
+  Share2,
+  Download,
+  Layers,
+  FolderCog,
+  Plus,
+  LogOut,
+  Wifi,
+  WifiOff,
+  ZoomIn,
+  ZoomOut,
+  RotateCcw,
+} from 'lucide-react';
+import type {
+  CanvasObject,
+  CollaboratorPresence,
+  CollaboratorRole,
+  GraphObject,
+  MathObject,
+  NotebookDocument,
+  NotebookSummary,
+  ShareLinkRole,
+  SimulationObject,
+  Stroke,
+  ToolType,
+  UserProfile,
+  Viewport,
+} from '../types/canvas';
+import { api, getStoredToken, sendUserStateBeacon, setStoredToken, type UserNotebookViewState } from '../lib/api';
+import { CollabClient, type CollabOp } from '../lib/collab';
+import { renderPdfFileToImages } from '../lib/pdf';
+import { getPageNumberAtWorldY, getPageStride, PAGE_OFFSET_Y } from '../lib/renderer';
+import { interpretHumanMath } from '../lib/mathInterpreter';
+import { detectSketchSource } from '../lib/sketchImporter';
+import {
+  clusterLatestInkGroup,
+  getStrokesBounds,
+  recognizeInkStrokesOffline,
+  renderStrokesToImageDataUrl,
+} from '../lib/inkToMath';
+import { AuthModal } from './AuthModal';
+import { ToolWheel } from './ToolWheel';
+import { LayersPanel } from './LayersPanel';
+import { CanvasViewport } from './CanvasViewport';
+import { MathEditorModal } from './MathEditorModal';
+import { InkToMathModal, type InkRecognitionApiResult } from './InkToMathModal';
+import { SketchImportModal } from './SketchImportModal';
+import { SimulationPickerModal } from './SimulationPickerModal';
+import { SimulationBuilderModal } from './SimulationBuilderModal';
+import { GraphModal } from './GraphModal';
+import { ExportModal } from './ExportModal';
+import { ShareModal } from './ShareModal';
+import { StorageSettingsModal } from './StorageSettingsModal';
+import { DEFAULT_CUSTOM_SIM_CODE } from '../simulations/custom';
+import { USER_BUILT_SIM_ID } from '../simulations/builder';
+
+export default function AxiomBoardApp() {
+  const [user, setUser] = useState<UserProfile | null>(null);
+  const [authChecked, setAuthChecked] = useState(false);
+
+  const [notebooks, setNotebooks] = useState<NotebookSummary[]>([]);
+  const [activeNbId, setActiveNbId] = useState<string | null>(null);
+  const [doc, setDoc] = useState<NotebookDocument | null>(null);
+  const [role, setRole] = useState<CollaboratorRole>('owner');
+  const [shareCode, setShareCode] = useState('');
+  const [shareRole, setShareRole] = useState<ShareLinkRole>('editor');
+
+  const [wsStatus, setWsStatus] = useState<'connecting' | 'connected' | 'disconnected'>('disconnected');
+  const [peers, setPeers] = useState<CollaboratorPresence[]>([]);
+  const [remoteLiveStrokes, setRemoteLiveStrokes] = useState<Record<string, Stroke>>({});
+
+  const [tool, setTool] = useState<ToolType>('fountain');
+  const [color, setColor] = useState('#38bdf8');
+  const [size, setSize] = useState(4);
+  const [opacity, setOpacity] = useState(1);
+  const [activeLayerId, setActiveLayerId] = useState('layer-ink');
+  const [viewport, setViewport] = useState<Viewport>({ x: 100, y: 80, zoom: 1 });
+  const [jumpPageInput, setJumpPageInput] = useState('1');
+
+  const [undoStack, setUndoStack] = useState<NotebookDocument[]>([]);
+  const [redoStack, setRedoStack] = useState<NotebookDocument[]>([]);
+
+  const [showLayers, setShowLayers] = useState(false);
+  const [showMathModal, setShowMathModal] = useState(false);
+  const [editingMathObj, setEditingMathObj] = useState<MathObject | null>(null);
+  const [showSimPicker, setShowSimPicker] = useState(false);
+  const [showSimBuilder, setShowSimBuilder] = useState(false);
+  const [editingSimObj, setEditingSimObj] = useState<SimulationObject | null>(null);
+  const [showGraphModal, setShowGraphModal] = useState(false);
+  const [editingGraphObj, setEditingGraphObj] = useState<GraphObject | null>(null);
+  const [showExport, setShowExport] = useState(false);
+  const [showShare, setShowShare] = useState(false);
+  const [showStorage, setShowStorage] = useState(false);
+  const [selectedStrokeIds, setSelectedStrokeIds] = useState<string[]>([]);
+  const [showInkModal, setShowInkModal] = useState(false);
+  const [inkModalStrokes, setInkModalStrokes] = useState<Stroke[]>([]);
+  const [inkPreviewUrl, setInkPreviewUrl] = useState('');
+  const [inkLoading, setInkLoading] = useState(false);
+  const [inkResult, setInkResult] = useState<InkRecognitionApiResult | null>(null);
+  const [showSketchImport, setShowSketchImport] = useState(false);
+  const [sketchImportFile, setSketchImportFile] = useState<File | null>(null);
+  const [toast, setToast] = useState('');
+
+  const collabRef = useRef<CollabClient | null>(null);
+  const liveSimStates = useRef<Map<string, any>>(new Map());
+  const liveGraphTimes = useRef<Map<string, number>>(new Map());
+  const savedViewStatesRef = useRef<Record<string, UserNotebookViewState>>({});
+  const restoredNbRef = useRef<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const cameraInputRef = useRef<HTMLInputElement | null>(null);
+  const pdfInputRef = useRef<HTMLInputElement | null>(null);
+
+  const showToast = useCallback((msg: string) => {
+    setToast(msg);
+    setTimeout(() => setToast((cur) => (cur === msg ? '' : cur)), 3200);
+  }, []);
+
+  useEffect(() => {
+    if (!getStoredToken()) {
+      setAuthChecked(true);
+      return;
+    }
+    api
+      .me()
+      .then((res) => setUser(res.user))
+      .catch(() => setStoredToken(null))
+      .finally(() => setAuthChecked(true));
+  }, []);
+
+  const refreshNotebooks = useCallback(async (selectId?: string) => {
+    const params = new URLSearchParams(window.location.search);
+    const urlCode = params.get('code');
+    const urlNb = params.get('notebook');
+    if (urlCode) {
+      await api.joinNotebook(urlCode).catch(() => {});
+    }
+    const [res, userState] = await Promise.all([
+      api.listNotebooks(),
+      api.getUserState().catch(() => ({ activeNotebookId: null, notebooks: {} })),
+    ]);
+    savedViewStatesRef.current = { ...userState.notebooks, ...savedViewStatesRef.current };
+    setNotebooks(res.notebooks);
+
+    const savedNbValid =
+      userState.activeNotebookId && res.notebooks.some((n) => n.id === userState.activeNotebookId)
+        ? userState.activeNotebookId
+        : null;
+    const targetId = selectId || urlNb || savedNbValid || res.notebooks[0]?.id || null;
+    if (targetId) {
+      setActiveNbId(targetId);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (user) {
+      refreshNotebooks().catch(console.error);
+    }
+  }, [user, refreshNotebooks]);
+
+  const applySavedViewForNotebook = useCallback((nbId: string, loadedDoc: NotebookDocument) => {
+    if (restoredNbRef.current === nbId) return;
+    restoredNbRef.current = nbId;
+    const saved = savedViewStatesRef.current[nbId];
+    if (saved) {
+      const stageW = typeof window !== 'undefined' ? window.innerWidth : 1200;
+      const stageH = typeof window !== 'undefined' ? Math.max(300, window.innerHeight - 52) : 748;
+      const z = Math.max(0.15, Math.min(5, saved.zoom || 1));
+      setViewport({
+        x: stageW / 2 - saved.centerX * z,
+        y: stageH / 2 - saved.centerY * z,
+        zoom: z,
+      });
+      if (saved.activeLayerId && loadedDoc.layers.some((l) => l.id === saved.activeLayerId)) {
+        setActiveLayerId(saved.activeLayerId);
+      } else {
+        setActiveLayerId(loadedDoc.layers[1]?.id || loadedDoc.layers[0]?.id || 'layer-ink');
+      }
+      if (saved.activeTool) setTool(saved.activeTool as ToolType);
+      if (saved.color) setColor(saved.color);
+      if (typeof saved.size === 'number') setSize(saved.size);
+      if (typeof saved.opacity === 'number') setOpacity(saved.opacity);
+    } else {
+      setViewport({ x: 100, y: 80, zoom: 1 });
+      setActiveLayerId(loadedDoc.layers[1]?.id || loadedDoc.layers[0]?.id || 'layer-ink');
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!user || !activeNbId) return;
+
+    api
+      .getNotebook(activeNbId)
+      .then((meta) => {
+        setShareCode(meta.shareCode);
+        setShareRole(meta.shareRole);
+        setRole(meta.role);
+        setDoc(meta.document);
+        applySavedViewForNotebook(activeNbId, meta.document);
+        setUndoStack([]);
+        setRedoStack([]);
+      })
+      .catch((err) => showToast(err.message));
+
+    const client = new CollabClient(activeNbId, {
+      onInit: (initDoc, initRole, initPresence) => {
+        setDoc(initDoc);
+        setRole(initRole);
+        setPeers(initPresence);
+        applySavedViewForNotebook(activeNbId, initDoc);
+      },
+      onSyncDoc: (nextDoc) => setDoc(nextDoc),
+      onOp: (op) => {
+        setDoc((cur) => (cur ? applyOpToDoc(cur, op) : cur));
+      },
+      onPresence: (p) => setPeers(p),
+      onCursor: (peer) => {
+        setPeers((prev) => {
+          const exists = prev.some((x) => x.clientId === peer.clientId);
+          return exists
+            ? prev.map((x) => (x.clientId === peer.clientId ? { ...x, ...peer } : x))
+            : [...prev, peer];
+        });
+      },
+      onLiveStroke: (clientId, stroke) => {
+        setRemoteLiveStrokes((prev) => {
+          const next = { ...prev };
+          if (!stroke) delete next[clientId];
+          else next[clientId] = stroke;
+          return next;
+        });
+      },
+      onStatus: setWsStatus,
+    });
+
+    collabRef.current = client;
+    return () => {
+      client.disconnect();
+      collabRef.current = null;
+    };
+  }, [user, activeNbId, showToast, applySavedViewForNotebook]);
+
+  // Compute device-independent world center for exact cross-device resume
+  const buildViewStatePayload = useCallback(() => {
+    if (!activeNbId) return null;
+    const stageW = typeof window !== 'undefined' ? window.innerWidth : 1200;
+    const stageH = typeof window !== 'undefined' ? Math.max(300, window.innerHeight - 52) : 748;
+    const z = Math.max(0.15, viewport.zoom || 1);
+    const centerX = (stageW / 2 - viewport.x) / z;
+    const centerY = (stageH / 2 - viewport.y) / z;
+    return {
+      activeNotebookId: activeNbId,
+      notebookId: activeNbId,
+      centerX,
+      centerY,
+      zoom: z,
+      activeLayerId,
+      activeTool: tool,
+      color,
+      size,
+      opacity,
+    };
+  }, [activeNbId, viewport, activeLayerId, tool, color, size, opacity]);
+
+  // Persist view state automatically (debounced) & on page hide / tab close
+  useEffect(() => {
+    if (!user || !activeNbId || restoredNbRef.current !== activeNbId) return;
+    const payload = buildViewStatePayload();
+    if (!payload) return;
+    savedViewStatesRef.current[activeNbId] = payload;
+
+    const timer = window.setTimeout(() => {
+      if (wsStatus === 'connected' && collabRef.current) {
+        collabRef.current.sendViewState({
+          centerX: payload.centerX,
+          centerY: payload.centerY,
+          zoom: payload.zoom,
+          activeLayerId: payload.activeLayerId,
+          activeTool: payload.activeTool as ToolType,
+          color: payload.color,
+          size: payload.size,
+          opacity: payload.opacity,
+        });
+      } else {
+        api.saveUserState(payload).catch(() => {});
+      }
+    }, 350);
+
+    return () => clearTimeout(timer);
+  }, [user, activeNbId, wsStatus, buildViewStatePayload]);
+
+  useEffect(() => {
+    if (!user || !activeNbId) return;
+    const flushBeacon = () => {
+      if (restoredNbRef.current !== activeNbId) return;
+      const payload = buildViewStatePayload();
+      if (payload) sendUserStateBeacon(payload);
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') flushBeacon();
+    };
+    window.addEventListener('pagehide', flushBeacon);
+    window.addEventListener('beforeunload', flushBeacon);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener('pagehide', flushBeacon);
+      window.removeEventListener('beforeunload', flushBeacon);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [user, activeNbId, buildViewStatePayload]);
+
+  const mutateDoc = useCallback((op: CollabOp, recordUndo = true) => {
+    setDoc((cur) => {
+      if (!cur) return cur;
+      if (recordUndo) {
+        setUndoStack((s) => [...s.slice(-49), cur]);
+        setRedoStack([]);
+      }
+      return applyOpToDoc(cur, op);
+    });
+    collabRef.current?.sendOp(op);
+  }, []);
+
+  const mutateDocBatch = useCallback((ops: CollabOp[], recordUndo = true) => {
+    if (ops.length === 0) return;
+    setDoc((cur) => {
+      if (!cur) return cur;
+      if (recordUndo) {
+        setUndoStack((s) => [...s.slice(-49), cur]);
+        setRedoStack([]);
+      }
+      return ops.reduce(applyOpToDoc, cur);
+    });
+    for (const op of ops) {
+      collabRef.current?.sendOp(op);
+    }
+  }, []);
+
+  const handleConvertStrokesToMath = useCallback(
+    async (explicitIds?: string[]) => {
+      if (!doc) return;
+      let targetStrokes: Stroke[] = [];
+      if (explicitIds && explicitIds.length > 0) {
+        const idSet = new Set(explicitIds);
+        targetStrokes = doc.strokes.filter((s) => idSet.has(s.id));
+      } else {
+        targetStrokes = clusterLatestInkGroup(doc.strokes, activeLayerId);
+      }
+
+      if (targetStrokes.length === 0) {
+        setTool('fountain');
+        showToast('Write a handwritten equation first, or circle strokes with the Lasso tool.');
+        return;
+      }
+
+      setSelectedStrokeIds(targetStrokes.map((s) => s.id));
+      setInkModalStrokes(targetStrokes);
+      setInkPreviewUrl(renderStrokesToImageDataUrl(targetStrokes, 'dark'));
+
+      const offline = recognizeInkStrokesOffline(targetStrokes);
+      setInkResult({
+        latex: offline.latex,
+        candidates: offline.candidates,
+        provider: offline.provider,
+        configuredAiProvider: null,
+      });
+      setShowInkModal(true);
+      setInkLoading(true);
+
+      try {
+        const ocrImageUrl = renderStrokesToImageDataUrl(targetStrokes, 'light');
+        const apiRes = await api.recognizeInkToMath({
+          imageDataUrl: ocrImageUrl,
+          strokes: targetStrokes.map((s) => ({
+            points: s.points.map((p) => ({ x: p.x, y: p.y })),
+          })),
+        });
+        setInkResult(apiRes);
+      } catch {
+        // Keep instant offline recognition result
+      } finally {
+        setInkLoading(false);
+      }
+    },
+    [doc, activeLayerId, showToast]
+  );
+
+  const handleUndo = useCallback(() => {
+    setUndoStack((stack) => {
+      if (stack.length === 0 || !doc) return stack;
+      const prev = stack[stack.length - 1];
+      setRedoStack((r) => [...r, doc]);
+      setDoc(prev);
+      collabRef.current?.sendFullDoc(prev);
+      return stack.slice(0, -1);
+    });
+  }, [doc]);
+
+  const handleRedo = useCallback(() => {
+    setRedoStack((stack) => {
+      if (stack.length === 0 || !doc) return stack;
+      const next = stack[stack.length - 1];
+      setUndoStack((u) => [...u, doc]);
+      setDoc(next);
+      collabRef.current?.sendFullDoc(next);
+      return stack.slice(0, -1);
+    });
+  }, [doc]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target instanceof HTMLInputElement ||
+        target instanceof HTMLTextAreaElement ||
+        target instanceof HTMLSelectElement ||
+        target?.isContentEditable
+      ) {
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        if (e.shiftKey) handleRedo();
+        else handleUndo();
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
+        e.preventDefault();
+        handleRedo();
+      } else if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === 'l') {
+        const modalOpen =
+          showMathModal ||
+          showInkModal ||
+          showSketchImport ||
+          showSimPicker ||
+          showSimBuilder ||
+          showGraphModal ||
+          showExport ||
+          showShare ||
+          showStorage;
+        if (user && !modalOpen && role !== 'viewer' && role !== 'commenter') {
+          e.preventDefault();
+          setEditingMathObj(null);
+          setShowMathModal(true);
+        }
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [
+    handleUndo,
+    handleRedo,
+    user,
+    role,
+    showMathModal,
+    showInkModal,
+    showSketchImport,
+    showSimPicker,
+    showSimBuilder,
+    showGraphModal,
+    showExport,
+    showShare,
+    showStorage,
+  ]);
+
+  const jumpToPage = (pageNum: number) => {
+    if (!doc) return;
+    const p = Math.max(1, Math.floor(pageNum || 1));
+    if (p > doc.pageCount && doc.infinitePages !== false) {
+      mutateDoc({ kind: 'update-meta', pageCount: p }, false);
+    }
+    const targetWorldY = PAGE_OFFSET_Y + (p - 1) * getPageStride(doc);
+    setViewport((vp) => ({
+      ...vp,
+      x: 100,
+      y: 40 - targetWorldY * vp.zoom,
+    }));
+  };
+
+  const ingestFile = useCallback(
+    async (file: File, worldPt?: { x: number; y: number }) => {
+      if (!doc || !activeNbId) return;
+      const detectedSketch = detectSketchSource(file.name, file.type);
+      if (
+        detectedSketch === 'svg' ||
+        detectedSketch === 'concepts' ||
+        detectedSketch === 'freeform' ||
+        detectedSketch === 'excalidraw' ||
+        detectedSketch === 'xournalpp'
+      ) {
+        setSketchImportFile(file);
+        setShowSketchImport(true);
+        return;
+      }
+
+      const cx = worldPt ? worldPt.x : (window.innerWidth / 2 - viewport.x) / viewport.zoom - 220;
+      const cy = worldPt ? worldPt.y : (window.innerHeight / 2 - viewport.y) / viewport.zoom - 150;
+
+      if (file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf')) {
+        showToast(`Rendering PDF "${file.name}"...`);
+        try {
+          const pages = await renderPdfFileToImages(file);
+          let yOffset = cy;
+          for (const pg of pages) {
+            const uploaded = await api.uploadMedia({
+              dataUrl: pg.dataUrl,
+              filename: `${file.name.replace(/\.pdf$/i, '')}_page_${pg.pageNumber}.png`,
+              notebookId: activeNbId,
+              category: 'image',
+            });
+            mutateDoc({
+              kind: 'upsert-object',
+              object: {
+                id: `pdf-${Date.now().toString(36)}-${pg.pageNumber}`,
+                layerId: doc.layers[0]?.id || activeLayerId,
+                type: 'image',
+                x: cx,
+                y: yOffset,
+                width: pg.width,
+                height: pg.height,
+                src: uploaded.url,
+                originalFilename: uploaded.savedFilename,
+                storagePath: uploaded.storagePath,
+                isPdfPage: true,
+                pageNumber: pg.pageNumber,
+              },
+            });
+            yOffset += pg.height + 28;
+          }
+          showToast(`Imported ${pages.length} PDF page(s) for annotation!`);
+        } catch (err: any) {
+          showToast(`PDF error: ${err?.message || 'failed'}`);
+        }
+        return;
+      }
+
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result));
+        reader.onerror = () => reject(new Error('Failed to read file'));
+        reader.readAsDataURL(file);
+      });
+
+      const originalName =
+        file.name && file.name !== 'image.png'
+          ? file.name
+          : `screenshot-${new Date().toISOString().replace(/[:.]/g, '-')}.${file.type.split('/')[1] || 'png'}`;
+
+      showToast(`Saving "${originalName}"...`);
+      try {
+        const uploaded = await api.uploadMedia({
+          dataUrl,
+          filename: originalName,
+          notebookId: activeNbId,
+        });
+
+        if (uploaded.category === 'image') {
+          mutateDoc({
+            kind: 'upsert-object',
+            object: {
+              id: `img-${Date.now().toString(36)}`,
+              layerId: activeLayerId,
+              type: 'image',
+              x: cx,
+              y: cy,
+              width: 480,
+              height: 340,
+              src: uploaded.url,
+              originalFilename: uploaded.savedFilename,
+              storagePath: uploaded.storagePath,
+              alt: uploaded.savedFilename,
+            },
+          });
+        } else if (uploaded.category === 'video') {
+          mutateDoc({
+            kind: 'upsert-object',
+            object: {
+              id: `vid-${Date.now().toString(36)}`,
+              layerId: activeLayerId,
+              type: 'video',
+              x: cx,
+              y: cy,
+              width: 500,
+              height: 320,
+              src: uploaded.url,
+              originalFilename: uploaded.savedFilename,
+              storagePath: uploaded.storagePath,
+              mimeType: uploaded.mimeType,
+            },
+          });
+        } else {
+          mutateDoc({
+            kind: 'upsert-object',
+            object: {
+              id: `file-${Date.now().toString(36)}`,
+              layerId: activeLayerId,
+              type: 'file',
+              x: cx,
+              y: cy,
+              width: 320,
+              height: 82,
+              src: uploaded.url,
+              originalFilename: uploaded.savedFilename,
+              storagePath: uploaded.storagePath,
+              mimeType: uploaded.mimeType,
+              sizeBytes: uploaded.sizeBytes,
+            },
+          });
+        }
+        showToast(`Saved "${uploaded.savedFilename}" to storage`);
+      } catch (err: any) {
+        showToast(err?.message || 'Upload failed');
+      }
+    },
+    [doc, activeNbId, viewport, activeLayerId, mutateDoc, showToast]
+  );
+
+  useEffect(() => {
+    const onPaste = (e: ClipboardEvent) => {
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+      const items = e.clipboardData?.items;
+      if (!items) return;
+      for (const item of Array.from(items)) {
+        if (item.kind === 'file') {
+          const file = item.getAsFile();
+          if (file) {
+            e.preventDefault();
+            ingestFile(file);
+          }
+        }
+      }
+    };
+    window.addEventListener('paste', onPaste);
+    return () => window.removeEventListener('paste', onPaste);
+  }, [ingestFile]);
+
+  const handleCreateNotebook = async () => {
+    const title = window.prompt('New Notebook Title:', 'Quantum Mechanics Lecture');
+    if (!title) return;
+    const res = await api.createNotebook(title);
+    await refreshNotebooks(res.notebook.id);
+  };
+
+  const handleLogout = async () => {
+    const payload = buildViewStatePayload();
+    if (payload) {
+      await api.saveUserState(payload).catch(() => {});
+    }
+    await api.logout().catch(() => {});
+    savedViewStatesRef.current = {};
+    restoredNbRef.current = null;
+    setStoredToken(null);
+    setUser(null);
+    setDoc(null);
+  };
+
+  if (!authChecked) {
+    return <div className="ab-loading">Connecting to AxiomBoard...</div>;
+  }
+
+  if (!user) {
+    return <AuthModal onAuthenticated={(u) => setUser(u)} />;
+  }
+
+  const readOnly = role === 'viewer' || role === 'commenter';
+  const canComment = role === 'owner' || role === 'editor' || role === 'commenter';
+  const anyModalOpen =
+    showMathModal ||
+    showInkModal ||
+    showSketchImport ||
+    showSimPicker ||
+    showSimBuilder ||
+    showGraphModal ||
+    showExport ||
+    showShare ||
+    showStorage;
+
+  const findNonOverlappingPos = (w: number, h: number) => {
+    const baseX = (window.innerWidth / 2 - viewport.x) / viewport.zoom - w / 2;
+    const baseY = (window.innerHeight / 2 - viewport.y) / viewport.zoom - h / 2;
+    if (!doc) return { x: baseX, y: baseY };
+    const offsets = [
+      [0, 0],
+      [w * 0.6, -h * 0.35],
+      [-w * 0.6, -h * 0.35],
+      [w * 0.6, h * 0.45],
+      [-w * 0.6, h * 0.45],
+      [0, h * 0.75],
+      [0, -h * 0.75],
+      [w * 1.15, 0],
+      [-w * 1.15, 0],
+    ];
+    for (const [ox, oy] of offsets) {
+      const cx = baseX + ox;
+      const cy = baseY + oy;
+      const collides = doc.objects.some((o) => {
+        const nearCorner = Math.abs(o.x - cx) < 64 && Math.abs(o.y - cy) < 64;
+        const ix = Math.max(0, Math.min(cx + w, o.x + o.width) - Math.max(cx, o.x));
+        const iy = Math.max(0, Math.min(cy + h, o.y + o.height) - Math.max(cy, o.y));
+        const overlapRatio = (ix * iy) / Math.max(1, w * h);
+        return nearCorner || overlapRatio > 0.35;
+      });
+      if (!collides) return { x: cx, y: cy };
+    }
+    const n = doc.objects.length % 8;
+    return { x: baseX + n * 48, y: baseY + n * 48 };
+  };
+
+  return (
+    <div className="ab-app">
+      <input
+        ref={fileInputRef}
+        type="file"
+        multiple
+        className="ab-hidden"
+        onChange={(e) => {
+          if (e.target.files) {
+            Array.from(e.target.files).forEach((f) => ingestFile(f));
+            e.target.value = '';
+          }
+        }}
+      />
+      <input
+        ref={cameraInputRef}
+        type="file"
+        accept="image/*,video/*"
+        capture="environment"
+        className="ab-hidden"
+        onChange={(e) => {
+          if (e.target.files?.[0]) {
+            ingestFile(e.target.files[0]);
+            e.target.value = '';
+          }
+        }}
+      />
+      <input
+        ref={pdfInputRef}
+        type="file"
+        accept="application/pdf"
+        className="ab-hidden"
+        onChange={(e) => {
+          if (e.target.files?.[0]) {
+            ingestFile(e.target.files[0]);
+            e.target.value = '';
+          }
+        }}
+      />
+
+      <header className="ab-topbar">
+        <div className="ab-topbar__left">
+          <div className="ab-topbar__brand">
+            <Atom size={17} />
+          </div>
+          <select
+            aria-label="Select Notebook"
+            value={activeNbId || ''}
+            onChange={(e) => setActiveNbId(e.target.value)}
+            className="ab-topbar__select"
+          >
+            {notebooks.map((nb) => (
+              <option key={nb.id} value={nb.id}>
+                {nb.title}
+              </option>
+            ))}
+          </select>
+          <button
+            onClick={handleCreateNotebook}
+            title="New Notebook"
+            aria-label="New Notebook"
+            className="ab-btn ab-btn--secondary ab-btn--icon"
+          >
+            <Plus size={15} />
+          </button>
+
+          <div className="ab-topbar__divider ab-hide-mobile" />
+
+          <button
+            onClick={handleUndo}
+            disabled={undoStack.length === 0 || readOnly}
+            title="Undo (Ctrl+Z)"
+            aria-label="Undo"
+            className="ab-btn ab-btn--ghost ab-btn--icon"
+          >
+            <Undo2 size={16} />
+          </button>
+          <button
+            onClick={handleRedo}
+            disabled={redoStack.length === 0 || readOnly}
+            title="Redo (Ctrl+Y)"
+            aria-label="Redo"
+            className="ab-btn ab-btn--ghost ab-btn--icon"
+          >
+            <Redo2 size={16} />
+          </button>
+        </div>
+
+        <div className="ab-topbar__center ab-hide-mobile">
+          <div className="ab-topbar__pill">
+            <button
+              onClick={() => setViewport((v) => ({ ...v, zoom: Math.max(0.2, v.zoom * 0.85) }))}
+              className="ab-btn ab-btn--ghost"
+              style={{ padding: 2 }}
+            >
+              <ZoomOut size={14} />
+            </button>
+            <span className="ab-mono" style={{ width: 42, textAlign: 'center', color: '#e2e8f0' }}>
+              {Math.round(viewport.zoom * 100)}%
+            </span>
+            <button
+              onClick={() => setViewport((v) => ({ ...v, zoom: Math.min(4, v.zoom * 1.15) }))}
+              className="ab-btn ab-btn--ghost"
+              style={{ padding: 2 }}
+            >
+              <ZoomIn size={14} />
+            </button>
+            <button
+              onClick={() => setViewport({ x: 100, y: 80, zoom: 1 })}
+              title="Reset View"
+              className="ab-btn ab-btn--ghost"
+              style={{ padding: 2 }}
+            >
+              <RotateCcw size={13} />
+            </button>
+
+            {doc?.mode === 'paged' && (
+              <>
+                <div className="ab-topbar__divider" style={{ height: 14 }} />
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    jumpToPage(Number(jumpPageInput));
+                  }}
+                  className="ab-topbar__page-jump"
+                >
+                  <span>Pg</span>
+                  <input
+                    value={jumpPageInput}
+                    onChange={(e) => setJumpPageInput(e.target.value)}
+                    title="Jump to any page number (infinite pages supported)"
+                  />
+                </form>
+              </>
+            )}
+
+            <div className="ab-topbar__divider" style={{ height: 14 }} />
+            <span className="ab-row" style={{ gap: 5 }}>
+              {wsStatus === 'connected' ? <Wifi size={14} color="#34d399" /> : <WifiOff size={14} color="#fbbf24" />}
+              {peers.length} online
+            </span>
+          </div>
+        </div>
+
+        <div className="ab-topbar__right">
+          <button
+            onClick={() => cameraInputRef.current?.click()}
+            title="Take Photo / Video (Syncs Live Across Devices)"
+            aria-label="Camera Upload"
+            className="ab-btn ab-btn--soft-emerald"
+          >
+            <Camera size={14} /> <span className="ab-hide-mobile">Camera</span>
+          </button>
+          <button
+            onClick={() => setShowStorage(true)}
+            title="Media & Model Storage Location"
+            aria-label="Storage Settings"
+            className="ab-btn ab-btn--secondary ab-btn--icon"
+          >
+            <FolderCog size={16} />
+          </button>
+          <button
+            onClick={() => setShowLayers((v) => !v)}
+            title="Layers & Page Setup"
+            aria-label="Layers and Page Setup"
+            className={`ab-btn ab-btn--icon ${showLayers ? 'ab-btn--primary' : 'ab-btn--secondary'}`}
+          >
+            <Layers size={16} />
+          </button>
+          <button
+            onClick={() => setShowShare(true)}
+            aria-label="Share Notebook"
+            className="ab-btn ab-btn--secondary"
+          >
+            <Share2 size={14} color="#38bdf8" /> <span className="ab-hide-mobile">Share</span>
+          </button>
+          <button
+            onClick={() => setShowExport(true)}
+            aria-label="Export Notebook"
+            className="ab-btn ab-btn--primary"
+          >
+            <Download size={14} /> <span className="ab-hide-mobile">Export</span>
+          </button>
+          <button
+            onClick={handleLogout}
+            title={`Sign out (${user.displayName})`}
+            aria-label="Sign Out"
+            className="ab-btn ab-btn--danger ab-btn--icon"
+          >
+            <LogOut size={16} />
+          </button>
+        </div>
+      </header>
+
+      <main className="ab-workspace">
+        {doc && (
+          <>
+            <CanvasViewport
+              doc={doc}
+              viewport={viewport}
+              setViewport={setViewport}
+              tool={tool}
+              color={color}
+              size={size}
+              opacity={opacity}
+              activeLayerId={activeLayerId}
+              readOnly={readOnly}
+              canComment={canComment}
+              anyModalOpen={anyModalOpen}
+              peers={peers}
+              remoteLiveStrokes={remoteLiveStrokes}
+              liveSimStates={liveSimStates}
+              liveGraphTimes={liveGraphTimes}
+              onCommitStroke={(stroke) => mutateDoc({ kind: 'add-stroke', stroke })}
+              onLiveStroke={(stroke) => collabRef.current?.sendLiveStroke(stroke)}
+              onEraseStrokes={(ids) => mutateDoc({ kind: 'delete-strokes', ids })}
+              selectedStrokeIds={selectedStrokeIds}
+              onSelectStrokeIds={setSelectedStrokeIds}
+              onMoveStrokes={(ids, dx, dy) => mutateDoc({ kind: 'move-strokes', ids, dx, dy })}
+              onConvertStrokesToMath={(ids) => handleConvertStrokesToMath(ids)}
+              onUpsertObject={(object) => mutateDoc({ kind: 'upsert-object', object })}
+              onDeleteObject={(id) => mutateDoc({ kind: 'delete-objects', ids: [id] })}
+              onEditMath={(m) => {
+                setEditingMathObj(m);
+                setShowMathModal(true);
+              }}
+              onEditBuilder={(s) => {
+                setEditingSimObj(s);
+                setShowSimBuilder(true);
+              }}
+              onEditGraph={(g) => {
+                setEditingGraphObj(g);
+                setShowGraphModal(true);
+              }}
+              onGraphFromText={(text, sourceObj) => {
+                const parsed = interpretHumanMath(text);
+                if (!parsed) {
+                  setEditingGraphObj(null);
+                  setShowGraphModal(true);
+                  return;
+                }
+                mutateDoc({
+                  kind: 'upsert-object',
+                  object: {
+                    id: `graph-${Date.now().toString(36)}`,
+                    layerId: activeLayerId,
+                    type: 'graph',
+                    x: sourceObj.x + sourceObj.width + 24,
+                    y: sourceObj.y,
+                    width: 480,
+                    height: 320,
+                    ...parsed,
+                    playing: true,
+                    yaw: 0.72,
+                    pitch: 0.52,
+                  },
+                });
+                showToast(`Graphed "${parsed.title}" (${parsed.dimension.toUpperCase()})`);
+              }}
+              onAddCommentAt={(pt) => {
+                const text = window.prompt('Add a comment:');
+                if (!text?.trim() || !user) return;
+                mutateDoc(
+                  {
+                    kind: 'upsert-comment',
+                    comment: {
+                      id: `cmt-${Date.now().toString(36)}`,
+                      x: pt.x,
+                      y: pt.y,
+                      authorId: user.id,
+                      authorName: user.displayName,
+                      authorColor: user.color,
+                      text: text.trim(),
+                      createdAt: Date.now(),
+                      replies: [],
+                    },
+                  },
+                  false
+                );
+              }}
+              onUpsertComment={(comment) => mutateDoc({ kind: 'upsert-comment', comment }, false)}
+              onDeleteComment={(id) => mutateDoc({ kind: 'delete-comment', id }, false)}
+              onEnsurePageCount={(minPages) => mutateDoc({ kind: 'update-meta', pageCount: minPages }, false)}
+              onCursorMove={(pt) => collabRef.current?.sendCursor(pt, tool)}
+              onDropFiles={(files, worldPt) => {
+                Array.from(files).forEach((f) => ingestFile(f, worldPt));
+              }}
+            />
+
+            <ToolWheel
+              tool={tool}
+              setTool={setTool}
+              color={color}
+              setColor={setColor}
+              size={size}
+              setSize={setSize}
+              opacity={opacity}
+              setOpacity={setOpacity}
+              onOpenMath={() => {
+                setEditingMathObj(null);
+                setShowMathModal(true);
+              }}
+              onInkToMath={() => handleConvertStrokesToMath(selectedStrokeIds)}
+              onOpenSim={() => setShowSimPicker(true)}
+              onOpenGraph={() => {
+                setEditingGraphObj(null);
+                setShowGraphModal(true);
+              }}
+              onUploadFileClick={() => fileInputRef.current?.click()}
+              onImportSketch={() => {
+                setSketchImportFile(null);
+                setShowSketchImport(true);
+              }}
+            />
+
+            {showLayers && (
+              <LayersPanel
+                layers={doc.layers}
+                activeLayerId={activeLayerId}
+                onSelectLayer={setActiveLayerId}
+                onUpdateLayers={(layers) => mutateDoc({ kind: 'update-meta', layers })}
+                template={doc.template}
+                onChangeTemplate={(template) => mutateDoc({ kind: 'update-meta', template })}
+                mode={doc.mode}
+                onChangeMode={(mode) => mutateDoc({ kind: 'update-meta', mode })}
+                pageSizePreset={doc.pageSizePreset || 'letter'}
+                pageWidthIn={doc.pageWidthIn ?? 8.5}
+                pageHeightIn={doc.pageHeightIn ?? 11}
+                infinitePages={doc.infinitePages !== false}
+                seamlessExport={doc.seamlessExport ?? false}
+                onChangePageSetup={(patch) => mutateDoc({ kind: 'update-meta', ...patch })}
+                pageCount={doc.pageCount}
+                onAddPages={(delta) => mutateDoc({ kind: 'update-meta', pageCount: doc.pageCount + delta })}
+                onImportPdfClick={() => pdfInputRef.current?.click()}
+              />
+            )}
+          </>
+        )}
+
+        {toast && <div className="ab-toast">{toast}</div>}
+      </main>
+
+      {showMathModal && doc && (
+        <MathEditorModal
+          initialLatex={editingMathObj?.latex}
+          initialColor={editingMathObj?.color || '#f1f5f9'}
+          initialFontSize={editingMathObj?.fontSize || 22}
+          onClose={() => {
+            setShowMathModal(false);
+            setEditingMathObj(null);
+          }}
+          onSave={(latex, mColor, fontSize) => {
+            if (editingMathObj) {
+              mutateDoc({
+                kind: 'upsert-object',
+                object: { ...editingMathObj, latex, color: mColor, fontSize },
+              });
+            } else {
+              const pos = findNonOverlappingPos(460, 96);
+              mutateDoc({
+                kind: 'upsert-object',
+                object: {
+                  id: `math-${Date.now().toString(36)}`,
+                  layerId: activeLayerId,
+                  type: 'math',
+                  x: pos.x,
+                  y: pos.y,
+                  width: 460,
+                  height: 96,
+                  latex,
+                  color: mColor,
+                  fontSize,
+                  displayMode: true,
+                  background: 'rgba(15, 23, 42, 0.78)',
+                },
+              });
+            }
+            setShowMathModal(false);
+            setEditingMathObj(null);
+          }}
+        />
+      )}
+
+      {showSimPicker && doc && (
+        <SimulationPickerModal
+          onClose={() => setShowSimPicker(false)}
+          onOpenBuilder={() => {
+            setShowSimPicker(false);
+            setEditingSimObj(null);
+            setShowSimBuilder(true);
+          }}
+          onSelect={(def, defaultParams) => {
+            const pos = findNonOverlappingPos(def.defaultWidth, def.defaultHeight);
+            const simObj: SimulationObject = {
+              id: `sim-${Date.now().toString(36)}`,
+              layerId: activeLayerId,
+              type: 'simulation',
+              simId: def.id,
+              title: def.title,
+              x: pos.x,
+              y: pos.y,
+              width: def.defaultWidth,
+              height: def.defaultHeight,
+              params: defaultParams,
+              playing: true,
+              speed: 1,
+              customCode: def.id === 'custom-sandbox' ? DEFAULT_CUSTOM_SIM_CODE : undefined,
+            };
+            mutateDoc({ kind: 'upsert-object', object: simObj });
+            setShowSimPicker(false);
+          }}
+        />
+      )}
+
+      {showSimBuilder && doc && activeNbId && (
+        <SimulationBuilderModal
+          notebookId={activeNbId}
+          initialTitle={editingSimObj?.title}
+          initialConfig={editingSimObj?.builderConfig}
+          onClose={() => {
+            setShowSimBuilder(false);
+            setEditingSimObj(null);
+          }}
+          onInsert={(title, builderConfig, modelFilename, storagePath) => {
+            const defaultParams = Object.fromEntries(
+              builderConfig.params.map((p) => [p.key, p.defaultValue])
+            );
+            if (editingSimObj) {
+              liveSimStates.current.delete(editingSimObj.id);
+              mutateDoc({
+                kind: 'upsert-object',
+                object: {
+                  ...editingSimObj,
+                  title,
+                  builderConfig,
+                  params: defaultParams,
+                  modelFilename: modelFilename || editingSimObj.modelFilename,
+                  storagePath: storagePath || editingSimObj.storagePath,
+                },
+              });
+            } else {
+              const pos = findNonOverlappingPos(520, 340);
+              mutateDoc({
+                kind: 'upsert-object',
+                object: {
+                  id: `sim-${Date.now().toString(36)}`,
+                  layerId: activeLayerId,
+                  type: 'simulation',
+                  simId: USER_BUILT_SIM_ID,
+                  title,
+                  x: pos.x,
+                  y: pos.y,
+                  width: 520,
+                  height: 340,
+                  params: defaultParams,
+                  playing: true,
+                  speed: 1,
+                  builderConfig,
+                  modelFilename,
+                  storagePath,
+                },
+              });
+            }
+            setShowSimBuilder(false);
+            setEditingSimObj(null);
+          }}
+        />
+      )}
+
+      {showGraphModal && doc && (
+        <GraphModal
+          editingGraph={editingGraphObj}
+          onClose={() => {
+            setShowGraphModal(false);
+            setEditingGraphObj(null);
+          }}
+          onInsertGraph={(graphData) => {
+            if (editingGraphObj) {
+              mutateDoc({
+                kind: 'upsert-object',
+                object: { ...editingGraphObj, ...graphData },
+              });
+            } else {
+              const pos = findNonOverlappingPos(480, 320);
+              mutateDoc({
+                kind: 'upsert-object',
+                object: {
+                  id: `graph-${Date.now().toString(36)}`,
+                  layerId: activeLayerId,
+                  type: 'graph',
+                  x: pos.x,
+                  y: pos.y,
+                  width: 480,
+                  height: 320,
+                  ...graphData,
+                  playing: true,
+                },
+              });
+            }
+            setShowGraphModal(false);
+            setEditingGraphObj(null);
+          }}
+          onInsertDesmos={(desmosData) => {
+            const pos = findNonOverlappingPos(540, 380);
+            mutateDoc({
+              kind: 'upsert-object',
+              object: {
+                id: `desmos-${Date.now().toString(36)}`,
+                layerId: activeLayerId,
+                type: 'desmos',
+                x: pos.x,
+                y: pos.y,
+                width: 540,
+                height: 380,
+                ...desmosData,
+              },
+            });
+            setShowGraphModal(false);
+            setEditingGraphObj(null);
+          }}
+        />
+      )}
+
+      {showExport && doc && (
+        <ExportModal doc={doc} liveSimStates={liveSimStates} onClose={() => setShowExport(false)} />
+      )}
+
+      {showShare && activeNbId && (
+        <ShareModal
+          notebookId={activeNbId}
+          shareCode={shareCode}
+          shareRole={shareRole}
+          isOwner={role === 'owner'}
+          onShareRoleChanged={setShareRole}
+          onJoinedNotebook={(nbId) => refreshNotebooks(nbId)}
+          onClose={() => setShowShare(false)}
+        />
+      )}
+
+      {showStorage && <StorageSettingsModal onClose={() => setShowStorage(false)} />}
+
+      {showInkModal && doc && (
+        <InkToMathModal
+          strokeCount={inkModalStrokes.length}
+          initialResult={inkResult}
+          loading={inkLoading}
+          previewImageUrl={inkPreviewUrl}
+          onClose={() => setShowInkModal(false)}
+          onReplaceInk={(latex, mColor, fontSize) => {
+            const bounds = getStrokesBounds(inkModalStrokes);
+            const mathObj: MathObject = {
+              id: `math-${Date.now().toString(36)}`,
+              layerId: activeLayerId,
+              type: 'math',
+              x: bounds.minX - 16,
+              y: bounds.minY - 12,
+              width: Math.max(400, Math.min(780, Math.round(bounds.width + 90))),
+              height: Math.max(92, Math.min(200, Math.round(bounds.height + 42))),
+              latex,
+              color: mColor,
+              fontSize,
+              displayMode: true,
+              background: 'rgba(15, 23, 42, 0.78)',
+            };
+            mutateDocBatch([
+              { kind: 'delete-strokes', ids: inkModalStrokes.map((s) => s.id) },
+              { kind: 'upsert-object', object: mathObj },
+            ]);
+            setSelectedStrokeIds([]);
+            setShowInkModal(false);
+            showToast('Converted handwritten ink to LaTeX!');
+          }}
+          onKeepInkInsertBelow={(latex, mColor, fontSize) => {
+            const bounds = getStrokesBounds(inkModalStrokes);
+            const mathObj: MathObject = {
+              id: `math-${Date.now().toString(36)}`,
+              layerId: activeLayerId,
+              type: 'math',
+              x: bounds.minX - 16,
+              y: bounds.maxY + 24,
+              width: Math.max(400, Math.min(780, Math.round(bounds.width + 90))),
+              height: Math.max(92, Math.min(200, Math.round(bounds.height + 42))),
+              latex,
+              color: mColor,
+              fontSize,
+              displayMode: true,
+              background: 'rgba(15, 23, 42, 0.78)',
+            };
+            mutateDoc({ kind: 'upsert-object', object: mathObj });
+            setSelectedStrokeIds([]);
+            setShowInkModal(false);
+            showToast('Placed formatted LaTeX card below ink!');
+          }}
+        />
+      )}
+
+      {showSketchImport && doc && activeNbId && (
+        <SketchImportModal
+          notebookId={activeNbId}
+          activeLayerId={activeLayerId}
+          layers={doc.layers}
+          activeColor={color}
+          worldCenter={{
+            x: (window.innerWidth / 2 - viewport.x) / viewport.zoom,
+            y: (window.innerHeight / 2 - viewport.y) / viewport.zoom,
+          }}
+          initialFile={sketchImportFile}
+          onClose={() => {
+            setShowSketchImport(false);
+            setSketchImportFile(null);
+          }}
+          onImportBatch={(strokes, objects) => {
+            const ops: CollabOp[] = [];
+            if (strokes.length > 0) ops.push({ kind: 'add-strokes', strokes });
+            if (objects.length > 0) ops.push({ kind: 'add-objects', objects });
+            if (doc.mode === 'paged' && doc.infinitePages !== false) {
+              let maxY = 0;
+              for (const s of strokes) {
+                for (const p of s.points) if (p.y > maxY) maxY = p.y;
+              }
+              for (const o of objects) {
+                if (o.y + o.height > maxY) maxY = o.y + o.height;
+              }
+              const neededPages = getPageNumberAtWorldY(doc, maxY);
+              if (neededPages > doc.pageCount) {
+                ops.push({ kind: 'update-meta', pageCount: neededPages });
+              }
+            }
+            mutateDocBatch(ops);
+            showToast(`Imported ${strokes.length} stroke(s) & ${objects.length} item(s)!`);
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+function applyOpToDoc(doc: NotebookDocument, op: CollabOp): NotebookDocument {
+  if (op.kind === 'add-stroke') {
+    return {
+      ...doc,
+      strokes: [...doc.strokes.filter((s) => s.id !== op.stroke.id), op.stroke],
+    };
+  }
+  if (op.kind === 'add-strokes') {
+    const incoming = new Set(op.strokes.map((s) => s.id));
+    return {
+      ...doc,
+      strokes: [...doc.strokes.filter((s) => !incoming.has(s.id)), ...op.strokes],
+    };
+  }
+  if (op.kind === 'add-objects') {
+    const incoming = new Set(op.objects.map((o) => o.id));
+    return {
+      ...doc,
+      objects: [...doc.objects.filter((o) => !incoming.has(o.id)), ...op.objects],
+    };
+  }
+  if (op.kind === 'move-strokes') {
+    const set = new Set(op.ids);
+    return {
+      ...doc,
+      strokes: doc.strokes.map((s) =>
+        set.has(s.id)
+          ? { ...s, points: s.points.map((p) => ({ ...p, x: p.x + op.dx, y: p.y + op.dy })) }
+          : s
+      ),
+    };
+  }
+  if (op.kind === 'delete-strokes') {
+    const set = new Set(op.ids);
+    return { ...doc, strokes: doc.strokes.filter((s) => !set.has(s.id)) };
+  }
+  if (op.kind === 'upsert-object') {
+    const exists = doc.objects.some((o) => o.id === op.object.id);
+    return {
+      ...doc,
+      objects: exists
+        ? doc.objects.map((o) => (o.id === op.object.id ? op.object : o))
+        : [...doc.objects, op.object],
+    };
+  }
+  if (op.kind === 'delete-objects') {
+    const set = new Set(op.ids);
+    return { ...doc, objects: doc.objects.filter((o) => !set.has(o.id)) };
+  }
+  if (op.kind === 'upsert-comment') {
+    const list = doc.comments || [];
+    const exists = list.some((c) => c.id === op.comment.id);
+    return {
+      ...doc,
+      comments: exists
+        ? list.map((c) => (c.id === op.comment.id ? op.comment : c))
+        : [...list, op.comment],
+    };
+  }
+  if (op.kind === 'delete-comment') {
+    return { ...doc, comments: (doc.comments || []).filter((c) => c.id !== op.id) };
+  }
+  if (op.kind === 'update-meta') {
+    return {
+      ...doc,
+      title: op.title ?? doc.title,
+      mode: op.mode ?? doc.mode,
+      template: op.template ?? doc.template,
+      pageSizePreset: op.pageSizePreset ?? doc.pageSizePreset,
+      pageWidthIn: op.pageWidthIn ?? doc.pageWidthIn,
+      pageHeightIn: op.pageHeightIn ?? doc.pageHeightIn,
+      pageWidth: op.pageWidth ?? doc.pageWidth,
+      pageHeight: op.pageHeight ?? doc.pageHeight,
+      pageCount: op.pageCount ?? doc.pageCount,
+      infinitePages: op.infinitePages ?? doc.infinitePages,
+      seamlessExport: op.seamlessExport ?? doc.seamlessExport,
+      layers: op.layers ?? doc.layers,
+    };
+  }
+  return doc;
+}

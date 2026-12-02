@@ -1,0 +1,225 @@
+import type {
+  CollaboratorAccessEntry,
+  CollaboratorRole,
+  NotebookDocument,
+  NotebookSummary,
+  ShareLinkRole,
+  UserProfile,
+} from '../types/canvas';
+
+const TOKEN_KEY = 'axiomboard_token';
+
+export function getStoredToken(): string | null {
+  if (typeof window === 'undefined') return null;
+  return localStorage.getItem(TOKEN_KEY);
+}
+
+export function setStoredToken(token: string | null) {
+  if (typeof window === 'undefined') return;
+  if (token) localStorage.setItem(TOKEN_KEY, token);
+  else localStorage.removeItem(TOKEN_KEY);
+}
+
+export function detectDeviceLabel(): string {
+  if (typeof navigator === 'undefined') return 'Web';
+  const ua = navigator.userAgent;
+  if (/iPad|Tablet/i.test(ua)) return 'Tablet';
+  if (/iPhone|Android|Mobile/i.test(ua)) return 'Phone';
+  if (/Mac/i.test(ua)) return 'Mac';
+  if (/Windows/i.test(ua)) return 'Windows PC';
+  return 'Web';
+}
+
+async function request<T>(path: string, opts: RequestInit = {}): Promise<T> {
+  const token = getStoredToken();
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    ...(opts.headers as Record<string, string>),
+  };
+  if (token) headers['Authorization'] = `Bearer ${token}`;
+
+  const res = await fetch(path, { ...opts, headers });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.error || `Request failed (${res.status})`);
+  }
+  return data as T;
+}
+
+export interface UserNotebookViewState {
+  centerX: number;
+  centerY: number;
+  zoom: number;
+  activeLayerId?: string;
+  activeTool?: string;
+  color?: string;
+  size?: number;
+  opacity?: number;
+  updatedAt?: number;
+}
+
+export interface UserWorkspaceState {
+  activeNotebookId: string | null;
+  notebooks: Record<string, UserNotebookViewState>;
+}
+
+export function sendUserStateBeacon(payload: { activeNotebookId?: string; notebookId?: string } & Partial<UserNotebookViewState>) {
+  if (typeof navigator === 'undefined' || !navigator.sendBeacon) return;
+  const token = getStoredToken();
+  if (!token) return;
+  const blob = new Blob([JSON.stringify(payload)], { type: 'application/json' });
+  navigator.sendBeacon(`/api/user/state?token=${encodeURIComponent(token)}`, blob);
+}
+
+export interface StorageSettingsResponse {
+  customStorageDir: string;
+  defaultMediaDir: string;
+  activeDir: string;
+  files: {
+    id: string;
+    category: string;
+    original_filename: string;
+    saved_filename: string;
+    storage_dir: string;
+    mime_type: string;
+    size_bytes: number;
+    created_at: number;
+  }[];
+}
+
+export const api = {
+  getServerInfo: () =>
+    request<{ ok: boolean; lanIps: string[]; port: number; defaultMediaDir: string; dataDir: string }>(
+      '/api/server-info'
+    ),
+
+  register: (payload: { username: string; email: string; password: string; displayName?: string }) =>
+    request<{ token: string; user: UserProfile }>('/api/auth/register', {
+      method: 'POST',
+      body: JSON.stringify({ ...payload, device: detectDeviceLabel() }),
+    }),
+
+  login: (payload: { identifier: string; password: string }) =>
+    request<{ token: string; user: UserProfile }>('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ ...payload, device: detectDeviceLabel() }),
+    }),
+
+  me: () =>
+    request<{ user: UserProfile; sessions: { device: string; created_at: number }[] }>('/api/auth/me'),
+
+  logout: () => request<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),
+
+  getUserState: () => request<UserWorkspaceState>('/api/user/state'),
+
+  saveUserState: (payload: { activeNotebookId?: string; notebookId?: string } & Partial<UserNotebookViewState>) =>
+    request<{ ok: boolean }>('/api/user/state', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
+  getStorageSettings: () => request<StorageSettingsResponse>('/api/settings/storage'),
+
+  updateStorageSettings: (storageDir: string) =>
+    request<{ ok: boolean; customStorageDir: string; activeDir: string }>('/api/settings/storage', {
+      method: 'PATCH',
+      body: JSON.stringify({ storageDir }),
+    }),
+
+  listNotebooks: () => request<{ notebooks: NotebookSummary[] }>('/api/notebooks'),
+
+  createNotebook: (title: string) =>
+    request<{ notebook: NotebookSummary; document: NotebookDocument }>('/api/notebooks', {
+      method: 'POST',
+      body: JSON.stringify({ title }),
+    }),
+
+  getNotebook: (id: string) =>
+    request<{
+      role: CollaboratorRole;
+      shareCode: string;
+      shareRole: ShareLinkRole;
+      document: NotebookDocument;
+    }>(`/api/notebooks/${id}`),
+
+  deleteNotebook: (id: string) => request<{ ok: boolean }>(`/api/notebooks/${id}`, { method: 'DELETE' }),
+
+  joinNotebook: (shareCode: string) =>
+    request<{ notebookId: string; title: string; role: string }>('/api/notebooks/join', {
+      method: 'POST',
+      body: JSON.stringify({ shareCode }),
+    }),
+
+  updateShareRole: (id: string, shareRole: ShareLinkRole) =>
+    request<{ ok: boolean; shareRole: ShareLinkRole }>(`/api/notebooks/${id}/share`, {
+      method: 'PATCH',
+      body: JSON.stringify({ shareRole }),
+    }),
+
+  listCollaborators: (id: string) =>
+    request<{ collaborators: CollaboratorAccessEntry[] }>(`/api/notebooks/${id}/collaborators`),
+
+  upsertCollaborator: (id: string, identifier: string, role: 'viewer' | 'commenter' | 'editor') =>
+    request<{ collaborator: CollaboratorAccessEntry }>(`/api/notebooks/${id}/collaborators`, {
+      method: 'POST',
+      body: JSON.stringify({ identifier, role }),
+    }),
+
+  removeCollaborator: (id: string, userId: string) =>
+    request<{ ok: boolean }>(`/api/notebooks/${id}/collaborators/${userId}`, {
+      method: 'DELETE',
+    }),
+
+  uploadMedia: (payload: {
+    dataUrl: string;
+    filename: string;
+    notebookId?: string;
+    autoInsert?: boolean;
+    category?: 'image' | 'video' | 'model' | 'file';
+  }) =>
+    request<{
+      id: string;
+      url: string;
+      originalFilename: string;
+      savedFilename: string;
+      storagePath: string;
+      mimeType: string;
+      category: 'image' | 'video' | 'model' | 'file';
+      sizeBytes: number;
+    }>('/api/uploads', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  saveModelFile: (payload: { filename: string; modelData: unknown; notebookId?: string }) =>
+    request<{ id: string; url: string; savedFilename: string; storagePath: string }>('/api/models/save', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  fetchDesmos: (url: string, dimension?: '2d' | '3d') =>
+    request<{
+      dimension: '2d' | '3d';
+      title: string;
+      url: string;
+      embedUrl: string;
+      extractedExpressions: string[];
+    }>('/api/desmos/fetch', {
+      method: 'POST',
+      body: JSON.stringify({ url, dimension }),
+    }),
+
+  recognizeInkToMath: (payload: {
+    imageDataUrl?: string;
+    strokes: { points: { x: number; y: number }[] }[];
+  }) =>
+    request<{
+      latex: string;
+      candidates: { label: string; latex: string; score: number }[];
+      provider: string;
+      configuredAiProvider: string | null;
+    }>('/api/ink-to-math', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+};

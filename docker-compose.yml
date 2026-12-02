@@ -1,0 +1,23 @@
+services:
+  axiomboard:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: axiomboard
+    ports:
+      - "3000:3000"
+    environment:
+      - NODE_ENV=production
+      - PORT=3000
+      # Database directory inside container
+      - DATA_DIR=/data/db
+      # Where pasted images, videos, simulation models, and attachments are stored
+      # with their original filenames. Mount any host folder here!
+      - MEDIA_STORAGE_DIR=/data/media
+    volumes:
+      # Persistent SQLite database
+      - ./docker-data/db:/data/db
+      # Change the left-hand side path to any folder on your machine where you want
+      # pasted images, videos, and saved models stored with their original filenames:
+      - ./docker-data/media:/data/media
+    restart: unless-stopped
