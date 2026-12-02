@@ -30,6 +30,9 @@ interface GraphModalProps {
     url: string;
     embedUrl: string;
     extractedExpressions?: string[];
+    thumbUrl?: string;
+    xRange?: [number, number];
+    yRange?: [number, number];
   }) => void;
   onClose: () => void;
 }
@@ -69,6 +72,9 @@ export function GraphModal({
     url: string;
     embedUrl: string;
     extractedExpressions: string[];
+    thumbUrl?: string;
+    xRange?: [number, number];
+    yRange?: [number, number];
   } | null>(null);
 
   const previewRef = useRef<HTMLCanvasElement | null>(null);

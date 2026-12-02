@@ -1,5 +1,5 @@
 import { jsPDF } from 'jspdf';
-import type { CanvasObject, GraphObject, NotebookDocument, SimulationObject } from '../types/canvas';
+import type { CanvasObject, DesmosObject, GraphObject, NotebookDocument, SimulationObject } from '../types/canvas';
 import {
   drawPaperBackground,
   drawStroke,
@@ -149,19 +149,7 @@ async function compositeDocumentToCanvas(
       } else if (obj.type === 'graph') {
         renderGraphObjectToCtx(ctx, obj, graphTimeSec);
       } else if (obj.type === 'desmos') {
-        ctx.fillStyle = '#0f172a';
-        ctx.fillRect(obj.x, obj.y, obj.width, obj.height);
-        ctx.strokeStyle = '#34d399';
-        ctx.lineWidth = 1.5;
-        ctx.strokeRect(obj.x, obj.y, obj.width, obj.height);
-        ctx.fillStyle = '#1e293b';
-        ctx.fillRect(obj.x, obj.y, obj.width, 28);
-        ctx.fillStyle = '#6ee7b7';
-        ctx.font = 'bold 12px sans-serif';
-        ctx.fillText(`Desmos ${obj.dimension.toUpperCase()}: ${obj.title}`, obj.x + 10, obj.y + 18);
-        ctx.fillStyle = '#94a3b8';
-        ctx.font = '11px monospace';
-        ctx.fillText(obj.url, obj.x + 12, obj.y + 52, obj.width - 24);
+        await renderDesmosObjectToCtx(ctx, obj, imageCache, graphTimeSec);
       }
       ctx.restore();
     }
@@ -198,6 +186,200 @@ function renderGraphObjectToCtx(ctx: CanvasRenderingContext2D, obj: GraphObject,
   ctx.clip();
   ctx.translate(obj.x, obj.y + headerH);
   drawGraphToCanvas(ctx, gw, gh, obj, timeSec);
+  ctx.restore();
+}
+
+const DESMOS_PALETTE = ['#c74440', '#2d70b3', '#388c46', '#6042a6', '#fa7e19', '#0f766e'];
+
+function desmosLatexToGraphExpr(
+  rawLatex: string,
+  dimension: '2d' | '3d',
+  idx: number
+): GraphObject['expressions'][number] | null {
+  let s = rawLatex.trim();
+  if (!s) return null;
+  // Convert basic Desmos LaTeX into mathInterpreter-compatible JS expression
+  s = s
+    .replace(/\\left\(/g, '(')
+    .replace(/\\right\)/g, ')')
+    .replace(/\\left\[/g, '(')
+    .replace(/\\right\]/g, ')')
+    .replace(/\\left\|/g, 'abs(')
+    .replace(/\\right\|/g, ')')
+    .replace(/\\cdot/g, '*')
+    .replace(/\\times/g, '*')
+    .replace(/\\pi/g, 'pi')
+    .replace(/\\theta/g, 'theta')
+    .replace(/\\sqrt\{([^}]+)\}/g, 'sqrt($1)')
+    .replace(/\\frac\{([^}]+)\}\{([^}]+)\}/g, '(($1)/($2))')
+    .replace(/\\(sin|cos|tan|sec|csc|cot|asin|acos|atan|sinh|cosh|tanh|ln|log|exp|abs|floor|ceil)\b/g, '$1')
+    .replace(/\{([^}]+)\}/g, '($1)')
+    .replace(/\s+/g, '');
+
+  let kind: GraphObject['expressions'][number]['kind'] = dimension === '3d' ? 'surface3d' : 'explicit2d';
+  if (/^r=/i.test(s)) {
+    kind = 'polar';
+    s = s.slice(2);
+  } else if (/^[yz]=/i.test(s)) {
+    s = s.slice(2);
+  } else if (/^[a-zA-Z]\(x\)=/.test(s)) {
+    s = s.replace(/^[a-zA-Z]\(x\)=/, '');
+  } else if (s.includes('=')) {
+    return null;
+  }
+
+  return {
+    expr: s,
+    latex: rawLatex,
+    color: DESMOS_PALETTE[idx % DESMOS_PALETTE.length],
+    label: latexToReadableUnicode(rawLatex),
+    kind,
+  };
+}
+
+async function renderDesmosObjectToCtx(
+  ctx: CanvasRenderingContext2D,
+  obj: DesmosObject,
+  imageCache: Map<string, HTMLImageElement | null>,
+  timeSec: number
+) {
+  const headerH = 28;
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(obj.x, obj.y, obj.width, obj.height);
+  ctx.strokeStyle = '#10b981';
+  ctx.lineWidth = 1.5;
+  ctx.strokeRect(obj.x, obj.y, obj.width, obj.height);
+
+  // Crisp header bar matching live card UI
+  ctx.fillStyle = '#0f172a';
+  ctx.fillRect(obj.x, obj.y, obj.width, headerH);
+  ctx.fillStyle = '#10b981';
+  ctx.beginPath();
+  ctx.arc(obj.x + 14, obj.y + 14, 4, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#a7f3d0';
+  ctx.font = 'bold 12px sans-serif';
+  ctx.fillText(`Desmos ${obj.dimension.toUpperCase()}: ${obj.title}`, obj.x + 24, obj.y + 18, obj.width - 36);
+
+  const bodyY = obj.y + headerH;
+  const bodyW = Math.max(60, obj.width);
+  const bodyH = Math.max(60, obj.height - headerH);
+
+  // Priority 1: Use captured live snapshot or fetched Desmos thumbnail (same-origin proxied)
+  const snapshotSrc = obj.snapshotDataUrl || obj.thumbUrl;
+  if (snapshotSrc) {
+    let img = imageCache.get(snapshotSrc);
+    if (img === undefined) {
+      img = await loadImage(snapshotSrc);
+      imageCache.set(snapshotSrc, img);
+    }
+    if (img && img.naturalWidth > 0 && img.naturalHeight > 0) {
+      const fit = Math.min(bodyW / img.naturalWidth, bodyH / img.naturalHeight);
+      const drawW = img.naturalWidth * fit;
+      const drawH = img.naturalHeight * fit;
+      const drawX = obj.x + (bodyW - drawW) * 0.5;
+      const drawY = bodyY + (bodyH - drawH) * 0.5;
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(obj.x, bodyY, bodyW, bodyH);
+      ctx.clip();
+      ctx.drawImage(img, drawX, drawY, drawW, drawH);
+      ctx.restore();
+      return;
+    }
+  }
+
+  // Priority 2: Vector Desmos-style visual view (expression sidebar + light Cartesian/3D graph)
+  const showSidebar = bodyW >= 280;
+  const sidebarW = showSidebar ? Math.min(185, Math.round(bodyW * 0.29)) : 0;
+
+  if (showSidebar) {
+    ctx.fillStyle = '#f8fafc';
+    ctx.fillRect(obj.x + 1, bodyY, sidebarW - 1, bodyH - 1);
+    ctx.strokeStyle = '#cbd5e1';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(obj.x + sidebarW, bodyY);
+    ctx.lineTo(obj.x + sidebarW, bodyY + bodyH);
+    ctx.stroke();
+
+    // Small Desmos sub-toolbar strip
+    ctx.fillStyle = '#2f724f';
+    ctx.font = 'bold 11px sans-serif';
+    ctx.fillText('desmos', obj.x + 10, bodyY + 18);
+    ctx.strokeStyle = '#e2e8f0';
+    ctx.beginPath();
+    ctx.moveTo(obj.x + 1, bodyY + 26);
+    ctx.lineTo(obj.x + sidebarW, bodyY + 26);
+    ctx.stroke();
+
+    const list = obj.extractedExpressions || [];
+    const maxRows = Math.max(1, Math.floor((bodyH - 34) / 34));
+    if (list.length > 0) {
+      list.slice(0, maxRows).forEach((raw, idx) => {
+        const ry = bodyY + 26 + idx * 34;
+        ctx.fillStyle = '#f1f5f9';
+        ctx.fillRect(obj.x + 1, ry, 24, 33);
+        ctx.fillStyle = '#64748b';
+        ctx.font = '10px monospace';
+        ctx.fillText(String(idx + 1), obj.x + 8, ry + 15);
+        ctx.fillStyle = DESMOS_PALETTE[idx % DESMOS_PALETTE.length];
+        ctx.beginPath();
+        ctx.arc(obj.x + 13, ry + 25, 4, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = '#0f172a';
+        ctx.font = '12px Cambria, Georgia, serif';
+        ctx.fillText(latexToReadableUnicode(raw), obj.x + 30, ry + 21, sidebarW - 36);
+
+        ctx.strokeStyle = '#e2e8f0';
+        ctx.beginPath();
+        ctx.moveTo(obj.x + 1, ry + 34);
+        ctx.lineTo(obj.x + sidebarW, ry + 34);
+        ctx.stroke();
+      });
+    } else {
+      const ry = bodyY + 26;
+      ctx.fillStyle = '#f1f5f9';
+      ctx.fillRect(obj.x + 1, ry, 24, 44);
+      ctx.fillStyle = '#64748b';
+      ctx.font = '10px monospace';
+      ctx.fillText('1', obj.x + 9, ry + 16);
+      ctx.fillStyle = '#64748b';
+      ctx.font = 'italic 11px sans-serif';
+      ctx.fillText(obj.dimension === '3d' ? 'z = f(x, y)' : 'y = f(x)', obj.x + 30, ry + 20, sidebarW - 36);
+      ctx.fillStyle = '#94a3b8';
+      ctx.font = '9.5px sans-serif';
+      ctx.fillText('Click Snap in header to capture live', obj.x + 30, ry + 36, sidebarW - 36);
+    }
+  }
+
+  const graphX = obj.x + sidebarW;
+  const gw = Math.max(40, bodyW - sidebarW);
+  const parsedExprs = (obj.extractedExpressions || [])
+    .map((raw, idx) => desmosLatexToGraphExpr(raw, obj.dimension, idx))
+    .filter((e): e is GraphObject['expressions'][number] => Boolean(e));
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(graphX, bodyY, gw, bodyH);
+  ctx.clip();
+  ctx.translate(graphX, bodyY);
+  drawGraphToCanvas(
+    ctx,
+    gw,
+    bodyH,
+    {
+      dimension: obj.dimension,
+      expressions: parsedExprs,
+      xRange: obj.xRange || [-10, 10],
+      yRange: obj.yRange || [-7, 7],
+      yaw: 0.72,
+      pitch: 0.52,
+    },
+    timeSec,
+    true
+  );
   ctx.restore();
 }
 

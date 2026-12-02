@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Trash2, FileText, Download, Edit3, MessageSquare, CheckCircle2, Sparkles, ExternalLink, Lock, Unlock, Wand2, X, Keyboard, Check, Copy } from 'lucide-react';
+import { Trash2, FileText, Download, Edit3, MessageSquare, CheckCircle2, Sparkles, ExternalLink, Lock, Unlock, Wand2, X, Keyboard, Check, Copy, Camera } from 'lucide-react';
 import type {
   CanvasComment,
   CanvasObject,
@@ -37,6 +37,7 @@ import {
   renderLatexToHtml,
 } from '../lib/latex';
 import { interpretHumanMath } from '../lib/mathInterpreter';
+import { captureSingleDesmosCard } from '../lib/captureDesmos';
 import { SimulationCard } from './SimulationCard';
 import { GraphCard } from './GraphCard';
 
@@ -155,6 +156,7 @@ export function CanvasViewport({
   const [replyDraft, setReplyDraft] = useState('');
   const [spaceDown, setSpaceDown] = useState(false);
   const [unlockedDesmos, setUnlockedDesmos] = useState<Record<string, boolean>>({});
+  const [activeDragId, setActiveDragId] = useState<string | null>(null);
 
   const activeStrokeRef = useRef<Stroke | null>(null);
   const lassoPathRef = useRef<{ x: number; y: number }[] | null>(null);
@@ -170,6 +172,7 @@ export function CanvasViewport({
   const draggingObjRef = useRef<{
     id: string;
     mode: 'move' | 'resize';
+    axis?: 'both' | 'x' | 'y';
     startX: number;
     startY: number;
     origX: number;
@@ -721,35 +724,8 @@ export function CanvasViewport({
       return;
     }
 
-    const activeDrag = draggingObjRef.current;
-    if (activeDrag) {
-      const obj = doc.objects.find((o) => o.id === activeDrag.id);
-      if (!obj) return;
-      const dx = (e.clientX - activeDrag.startX) / viewport.zoom;
-      const dy = (e.clientY - activeDrag.startY) / viewport.zoom;
-      if (activeDrag.mode === 'move') {
-        const clamped = clampRectToPagedBounds(
-          doc,
-          activeDrag.origX + dx,
-          activeDrag.origY + dy,
-          obj.width,
-          obj.height
-        );
-        onUpsertObject({ ...obj, x: clamped.x, y: clamped.y });
-      } else {
-        const clamped = clampRectToPagedBounds(
-          doc,
-          obj.x,
-          obj.y,
-          Math.max(120, activeDrag.origW + dx),
-          Math.max(54, activeDrag.origH + dy)
-        );
-        onUpsertObject({
-          ...obj,
-          width: clamped.width,
-          height: clamped.height,
-        });
-      }
+    if (draggingObjRef.current) {
+      applyObjectDrag(e.clientX, e.clientY);
       return;
     }
 
@@ -802,6 +778,7 @@ export function CanvasViewport({
     }
     if (draggingObjRef.current) {
       draggingObjRef.current = null;
+      setActiveDragId(null);
       return;
     }
     if (draggingStrokesRef.current) {
@@ -867,13 +844,70 @@ export function CanvasViewport({
     }
   };
 
-  const startObjDrag = (e: React.PointerEvent, obj: CanvasObject, mode: 'move' | 'resize') => {
+  const applyObjectDrag = (clientX: number, clientY: number) => {
+    const activeDrag = draggingObjRef.current;
+    if (!activeDrag) return;
+    const obj = doc.objects.find((o) => o.id === activeDrag.id);
+    if (!obj) return;
+    const dx = (clientX - activeDrag.startX) / viewport.zoom;
+    const dy = (clientY - activeDrag.startY) / viewport.zoom;
+    if (activeDrag.mode === 'move') {
+      const clamped = clampRectToPagedBounds(
+        doc,
+        activeDrag.origX + dx,
+        activeDrag.origY + dy,
+        obj.width,
+        obj.height
+      );
+      onUpsertObject({ ...obj, x: clamped.x, y: clamped.y });
+    } else {
+      const axis = activeDrag.axis || 'both';
+      const minW = obj.type === 'desmos' ? 280 : 120;
+      const minH = obj.type === 'desmos' ? 190 : 54;
+      const targetW = axis === 'y' ? activeDrag.origW : Math.max(minW, activeDrag.origW + dx);
+      const targetH = axis === 'x' ? activeDrag.origH : Math.max(minH, activeDrag.origH + dy);
+      const clamped = clampRectToPagedBounds(doc, obj.x, obj.y, targetW, targetH);
+      onUpsertObject({
+        ...obj,
+        width: clamped.width,
+        height: clamped.height,
+      });
+    }
+  };
+
+  useEffect(() => {
+    if (!activeDragId) return;
+    const onWinMove = (ev: PointerEvent) => {
+      applyObjectDrag(ev.clientX, ev.clientY);
+    };
+    const onWinUp = () => {
+      draggingObjRef.current = null;
+      setActiveDragId(null);
+    };
+    window.addEventListener('pointermove', onWinMove);
+    window.addEventListener('pointerup', onWinUp);
+    window.addEventListener('pointercancel', onWinUp);
+    return () => {
+      window.removeEventListener('pointermove', onWinMove);
+      window.removeEventListener('pointerup', onWinUp);
+      window.removeEventListener('pointercancel', onWinUp);
+    };
+  });
+
+  const startObjDrag = (
+    e: React.PointerEvent,
+    obj: CanvasObject,
+    mode: 'move' | 'resize',
+    axis: 'both' | 'x' | 'y' = 'both'
+  ) => {
     e.stopPropagation();
     if (readOnly) return;
     setSelectedObjId(obj.id);
+    setActiveDragId(obj.id);
     draggingObjRef.current = {
       id: obj.id,
       mode,
+      axis,
       startX: e.clientX,
       startY: e.clientY,
       origX: obj.x,
@@ -1451,7 +1485,7 @@ export function CanvasViewport({
             if (layer && !layer.visible) return null;
             const selected = selectedObjId === dObj.id;
             const isUnlocked = unlockedDesmos[dObj.id] !== false;
-            const iframeInteractive = !anyModalOpen && isUnlocked;
+            const iframeInteractive = !anyModalOpen && isUnlocked && !activeDragId;
             const cardInteractive = isUnlocked || selected || !isDrawingMode;
             const interactiveSrc = dObj.embedUrl.replace(/[?&]embed\b/i, '') || dObj.url;
             return (
@@ -1486,6 +1520,30 @@ export function CanvasViewport({
                   </div>
                   <div className="ab-row" style={{ gap: 4 }} onPointerDown={(e) => e.stopPropagation()}>
                     <button
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          const snap = await captureSingleDesmosCard(dObj.id);
+                          if (snap) {
+                            onUpsertObject({ ...dObj, snapshotDataUrl: snap });
+                            onToast?.('Desmos view captured for PDF export');
+                          }
+                        } catch {
+                          onToast?.('Capture cancelled — PDF export still renders a Desmos vector view');
+                        }
+                      }}
+                      title={
+                        dObj.snapshotDataUrl
+                          ? 'Re-capture live Desmos view for PDF export'
+                          : 'Capture live Desmos view for PDF export'
+                      }
+                      className={`ab-btn ab-btn--sm ${dObj.snapshotDataUrl ? 'ab-btn--emerald' : 'ab-btn--secondary'}`}
+                      style={{ padding: '3px 7px', fontSize: 10.5 }}
+                    >
+                      <Camera size={11} />
+                      {dObj.snapshotDataUrl ? 'Saved' : 'Snap'}
+                    </button>
+                    <button
                       onClick={() =>
                         setUnlockedDesmos((prev) => ({ ...prev, [dObj.id]: !isUnlocked }))
                       }
@@ -1516,7 +1574,7 @@ export function CanvasViewport({
                     </button>
                   </div>
                 </div>
-                <div className="ab-desmos-card__body">
+                <div className="ab-desmos-card__body" data-desmos-body-id={dObj.id}>
                   {anyModalOpen && (
                     <div className="ab-desmos-card__paused">Desmos paused while dialog is open</div>
                   )}
@@ -1529,12 +1587,24 @@ export function CanvasViewport({
                     }}
                   />
                 </div>
-                {selected && (
-                  <div
-                    onPointerDown={(e) => startObjDrag(e, dObj, 'resize')}
-                    title="Resize"
-                    className="ab-obj__resize-handle"
-                  />
+                {!readOnly && (
+                  <>
+                    <div
+                      onPointerDown={(e) => startObjDrag(e, dObj, 'resize', 'x')}
+                      title="Drag to resize width"
+                      className="ab-desmos-card__resize-e"
+                    />
+                    <div
+                      onPointerDown={(e) => startObjDrag(e, dObj, 'resize', 'y')}
+                      title="Drag to resize height"
+                      className="ab-desmos-card__resize-s"
+                    />
+                    <div
+                      onPointerDown={(e) => startObjDrag(e, dObj, 'resize', 'both')}
+                      title="Drag corner to resize Desmos window"
+                      className="ab-desmos-card__resize-se"
+                    />
+                  </>
                 )}
               </div>
             );

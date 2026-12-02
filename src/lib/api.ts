@@ -228,6 +228,9 @@ export const api = {
       url: string;
       embedUrl: string;
       extractedExpressions: string[];
+      thumbUrl?: string;
+      xRange?: [number, number];
+      yRange?: [number, number];
     }>('/api/desmos/fetch', {
       method: 'POST',
       body: JSON.stringify({ url, dimension }),

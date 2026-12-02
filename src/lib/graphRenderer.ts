@@ -11,15 +11,16 @@ export function drawGraphToCanvas(
   w: number,
   h: number,
   graph: GraphRenderInput,
-  timeSec = 0
+  timeSec = 0,
+  lightMode = false
 ) {
-  ctx.fillStyle = '#090d16';
+  ctx.fillStyle = lightMode ? '#ffffff' : '#090d16';
   ctx.fillRect(0, 0, w, h);
 
   if (graph.dimension === '3d') {
-    draw3DSurface(ctx, w, h, graph, timeSec);
+    draw3DSurface(ctx, w, h, graph, timeSec, lightMode);
   } else {
-    draw2DGraph(ctx, w, h, graph, timeSec);
+    draw2DGraph(ctx, w, h, graph, timeSec, lightMode);
   }
 }
 
@@ -28,7 +29,8 @@ function draw2DGraph(
   w: number,
   h: number,
   graph: GraphRenderInput,
-  timeSec: number
+  timeSec: number,
+  lightMode: boolean
 ) {
   const [xMin, xMax] = graph.xRange;
   const [yMin, yMax] = graph.yRange;
@@ -42,7 +44,7 @@ function draw2DGraph(
   const xStep = niceStep(xSpan / 8);
   const yStep = niceStep(ySpan / 6);
 
-  ctx.strokeStyle = 'rgba(148, 163, 184, 0.12)';
+  ctx.strokeStyle = lightMode ? '#e2e8f0' : 'rgba(148, 163, 184, 0.12)';
   ctx.lineWidth = 1;
   ctx.beginPath();
   for (let gx = Math.ceil(xMin / xStep) * xStep; gx <= xMax; gx += xStep) {
@@ -60,7 +62,7 @@ function draw2DGraph(
   // Axes
   const ox = toSx(0);
   const oy = toSy(0);
-  ctx.strokeStyle = 'rgba(148, 163, 184, 0.55)';
+  ctx.strokeStyle = lightMode ? '#475569' : 'rgba(148, 163, 184, 0.55)';
   ctx.lineWidth = 1.5;
   ctx.beginPath();
   if (oy >= 0 && oy <= h) {
@@ -74,7 +76,7 @@ function draw2DGraph(
   ctx.stroke();
 
   // Numeric ticks
-  ctx.fillStyle = '#64748b';
+  ctx.fillStyle = lightMode ? '#475569' : '#64748b';
   ctx.font = '10px monospace';
   const labelY = Math.max(12, Math.min(h - 6, oy + 12));
   for (let gx = Math.ceil(xMin / xStep) * xStep; gx <= xMax; gx += xStep) {
@@ -170,7 +172,7 @@ function draw2DGraph(
     }
   }
 
-  drawLegendAndNotes(ctx, w, graph);
+  if (!lightMode) drawLegendAndNotes(ctx, w, graph);
 }
 
 function draw3DSurface(
@@ -178,12 +180,11 @@ function draw3DSurface(
   w: number,
   h: number,
   graph: GraphRenderInput,
-  timeSec: number
+  timeSec: number,
+  lightMode: boolean
 ) {
   const item = graph.expressions[0];
-  if (!item) return;
-  const fn = compileMathFn(item.expr, ['x', 'y', 't']);
-  if (!fn) return;
+  const fn = item ? compileMathFn(item.expr, ['x', 'y', 't']) : null;
 
   const [xMin, xMax] = graph.xRange;
   const [yMin, yMax] = graph.yRange;
@@ -195,22 +196,24 @@ function draw3DSurface(
   let zMin = Infinity;
   let zMax = -Infinity;
 
-  for (let iy = 0; iy <= N; iy++) {
-    const row: { x: number; y: number; z: number }[] = [];
-    const wy = yMin + (iy / N) * (yMax - yMin);
-    const ny = (iy / N) * 2 - 1;
-    for (let ix = 0; ix <= N; ix++) {
-      const wx = xMin + (ix / N) * (xMax - xMin);
-      const nx = (ix / N) * 2 - 1;
-      const wz = fn(wx, wy, timeSec);
-      const cz = Number.isFinite(wz) ? wz : 0;
-      if (Number.isFinite(wz)) {
-        if (cz < zMin) zMin = cz;
-        if (cz > zMax) zMax = cz;
+  if (fn) {
+    for (let iy = 0; iy <= N; iy++) {
+      const row: { x: number; y: number; z: number }[] = [];
+      const wy = yMin + (iy / N) * (yMax - yMin);
+      const ny = (iy / N) * 2 - 1;
+      for (let ix = 0; ix <= N; ix++) {
+        const wx = xMin + (ix / N) * (xMax - xMin);
+        const nx = (ix / N) * 2 - 1;
+        const wz = fn(wx, wy, timeSec);
+        const cz = Number.isFinite(wz) ? wz : 0;
+        if (Number.isFinite(wz)) {
+          if (cz < zMin) zMin = cz;
+          if (cz > zMax) zMax = cz;
+        }
+        row.push({ x: nx, y: ny, z: cz });
       }
-      row.push({ x: nx, y: ny, z: cz });
+      grid.push(row);
     }
-    grid.push(row);
   }
 
   const zLo = graph.zRange?.[0] ?? (Number.isFinite(zMin) ? zMin : -1);
@@ -262,54 +265,75 @@ function draw3DSurface(
   drawAxis(axZ, 'Z', '#38bdf8');
 
   // Build & depth-sort surface quads
-  const quads: {
-    pts: { sx: number; sy: number }[];
-    depth: number;
-    tVal: number;
-  }[] = [];
+  if (grid.length > 0) {
+    const quads: {
+      pts: { sx: number; sy: number }[];
+      depth: number;
+      tVal: number;
+    }[] = [];
 
-  for (let iy = 0; iy < N; iy++) {
-    for (let ix = 0; ix < N; ix++) {
-      const a = grid[iy][ix];
-      const b = grid[iy][ix + 1];
-      const c = grid[iy + 1][ix + 1];
-      const d = grid[iy + 1][ix];
-      const pa = project(a.x, a.y, a.z);
-      const pb = project(b.x, b.y, b.z);
-      const pc = project(c.x, c.y, c.z);
-      const pd = project(d.x, d.y, d.z);
-      const avgZ = (a.z + b.z + c.z + d.z) * 0.25;
-      const tVal = Math.max(0, Math.min(1, (avgZ - zLo) / zSpan));
-      quads.push({
-        pts: [pa, pb, pc, pd],
-        depth: (pa.depth + pb.depth + pc.depth + pd.depth) * 0.25,
-        tVal,
-      });
+    for (let iy = 0; iy < N; iy++) {
+      for (let ix = 0; ix < N; ix++) {
+        const a = grid[iy][ix];
+        const b = grid[iy][ix + 1];
+        const c = grid[iy + 1][ix + 1];
+        const d = grid[iy + 1][ix];
+        const pa = project(a.x, a.y, a.z);
+        const pb = project(b.x, b.y, b.z);
+        const pc = project(c.x, c.y, c.z);
+        const pd = project(d.x, d.y, d.z);
+        const avgZ = (a.z + b.z + c.z + d.z) * 0.25;
+        const tVal = Math.max(0, Math.min(1, (avgZ - zLo) / zSpan));
+        quads.push({
+          pts: [pa, pb, pc, pd],
+          depth: (pa.depth + pb.depth + pc.depth + pd.depth) * 0.25,
+          tVal,
+        });
+      }
+    }
+
+    quads.sort((q1, q2) => q1.depth - q2.depth);
+
+    for (const q of quads) {
+      ctx.beginPath();
+      ctx.moveTo(q.pts[0].sx, q.pts[0].sy);
+      ctx.lineTo(q.pts[1].sx, q.pts[1].sy);
+      ctx.lineTo(q.pts[2].sx, q.pts[2].sy);
+      ctx.lineTo(q.pts[3].sx, q.pts[3].sy);
+      ctx.closePath();
+
+      // Vivid scientific colormap: deep indigo -> cyan -> emerald -> amber
+      const r = Math.round(30 + q.tVal * 220);
+      const g = Math.round(85 + Math.sin(q.tVal * Math.PI) * 145);
+      const b = Math.round(235 - q.tVal * 165);
+      ctx.fillStyle = `rgba(${r}, ${g}, ${b}, 0.78)`;
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(15, 23, 42, 0.48)';
+      ctx.lineWidth = 0.7;
+      ctx.stroke();
+    }
+  } else if (lightMode) {
+    // Draw light-mode 3D xy ground grid when no surface expression is present
+    ctx.strokeStyle = '#cbd5e1';
+    ctx.lineWidth = 0.9;
+    for (let i = -2; i <= 2; i++) {
+      const k = i * 0.5;
+      const p1 = project(k, -1, zMid);
+      const p2 = project(k, 1, zMid);
+      ctx.beginPath();
+      ctx.moveTo(p1.sx, p1.sy);
+      ctx.lineTo(p2.sx, p2.sy);
+      ctx.stroke();
+      const q1 = project(-1, k, zMid);
+      const q2 = project(1, k, zMid);
+      ctx.beginPath();
+      ctx.moveTo(q1.sx, q1.sy);
+      ctx.lineTo(q2.sx, q2.sy);
+      ctx.stroke();
     }
   }
 
-  quads.sort((q1, q2) => q1.depth - q2.depth);
-
-  for (const q of quads) {
-    ctx.beginPath();
-    ctx.moveTo(q.pts[0].sx, q.pts[0].sy);
-    ctx.lineTo(q.pts[1].sx, q.pts[1].sy);
-    ctx.lineTo(q.pts[2].sx, q.pts[2].sy);
-    ctx.lineTo(q.pts[3].sx, q.pts[3].sy);
-    ctx.closePath();
-
-    // Vivid scientific colormap: deep indigo -> cyan -> emerald -> amber
-    const r = Math.round(30 + q.tVal * 220);
-    const g = Math.round(85 + Math.sin(q.tVal * Math.PI) * 145);
-    const b = Math.round(235 - q.tVal * 165);
-    ctx.fillStyle = `rgba(${r}, ${g}, ${b}, 0.78)`;
-    ctx.fill();
-    ctx.strokeStyle = 'rgba(15, 23, 42, 0.48)';
-    ctx.lineWidth = 0.7;
-    ctx.stroke();
-  }
-
-  drawLegendAndNotes(ctx, w, graph);
+  if (!lightMode) drawLegendAndNotes(ctx, w, graph);
 }
 
 function drawLegendAndNotes(ctx: CanvasRenderingContext2D, w: number, graph: GraphRenderInput) {

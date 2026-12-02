@@ -938,6 +938,9 @@ async function bootstrap() {
 
     let title = dimension === '3d' ? 'Desmos 3D Graph' : 'Desmos 2D Graph';
     const extractedExpressions: string[] = [];
+    let thumbUrl: string | undefined;
+    let xRange: [number, number] | undefined;
+    let yRange: [number, number] | undefined;
 
     // If URL has a saved graph hash (e.g. /calculator/abc123 or /3d/abc123), fetch its JSON state
     const hasHash = /^\/(calculator|3d)\/[a-zA-Z0-9_-]+$/.test(cleanPath);
@@ -955,6 +958,28 @@ async function bootstrap() {
           if (ct.includes('application/json')) {
             const data: any = await resp.json();
             if (data?.title) title = String(data.title);
+            if (typeof data?.thumbUrl === 'string' && /^https:\/\//i.test(data.thumbUrl)) {
+              try {
+                const thumbParsed = new URL(data.thumbUrl);
+                const thost = thumbParsed.hostname.toLowerCase();
+                if (thost === 'desmos.com' || thost.endsWith('.desmos.com')) {
+                  thumbUrl = `/api/desmos/thumb?url=${encodeURIComponent(data.thumbUrl)}`;
+                }
+              } catch {
+                // Ignore invalid thumbUrl
+              }
+            }
+            const vp = data?.state?.graph?.viewport;
+            if (
+              vp &&
+              typeof vp.xmin === 'number' &&
+              typeof vp.xmax === 'number' &&
+              typeof vp.ymin === 'number' &&
+              typeof vp.ymax === 'number'
+            ) {
+              xRange = [vp.xmin, vp.xmax];
+              yRange = [vp.ymin, vp.ymax];
+            }
             const list = data?.state?.expressions?.list;
             if (Array.isArray(list)) {
               for (const item of list) {
@@ -976,7 +1001,48 @@ async function bootstrap() {
       url: canonicalUrl,
       embedUrl,
       extractedExpressions,
+      thumbUrl,
+      xRange,
+      yRange,
     });
+  });
+
+  // Same-origin thumbnail proxy for saved Desmos graphs so canvas/PDF export is never CORS-tainted
+  app.get('/api/desmos/thumb', async (req, res) => {
+    const rawUrl = typeof req.query.url === 'string' ? req.query.url : '';
+    let parsed: URL;
+    try {
+      parsed = new URL(rawUrl);
+    } catch {
+      res.status(400).json({ error: 'Invalid thumbnail URL' });
+      return;
+    }
+    const host = parsed.hostname.toLowerCase();
+    if (parsed.protocol !== 'https:' || (host !== 'desmos.com' && !host.endsWith('.desmos.com'))) {
+      res.status(400).json({ error: 'Only HTTPS desmos.com thumbnail URLs are allowed' });
+      return;
+    }
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 6000);
+      const upstream = await fetch(parsed.toString(), { signal: controller.signal });
+      clearTimeout(timer);
+      if (!upstream.ok) {
+        res.status(upstream.status).end();
+        return;
+      }
+      const ct = upstream.headers.get('content-type') || 'image/png';
+      if (!ct.startsWith('image/')) {
+        res.status(400).end();
+        return;
+      }
+      const buf = Buffer.from(await upstream.arrayBuffer());
+      res.setHeader('Content-Type', ct);
+      res.setHeader('Cache-Control', 'public, max-age=3600');
+      res.send(buf);
+    } catch {
+      res.status(502).end();
+    }
   });
 
   // --- Handwritten Ink-to-LaTeX Hybrid Recognition ---

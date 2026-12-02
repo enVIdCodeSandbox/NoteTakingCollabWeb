@@ -1583,8 +1583,7 @@ button {
   display: flex;
   flex-direction: column;
   border-radius: $radius-lg;
-  overflow: hidden;
-  contain: layout paint;
+  overflow: visible;
   background: $bg-surface;
   border: 1px solid rgba(16, 185, 129, 0.4);
   box-shadow: $shadow-panel;
@@ -1602,6 +1601,8 @@ button {
     padding: 6px 10px;
     background: $bg-surface-hover;
     border-bottom: 1px solid $border-subtle;
+    border-top-left-radius: $radius-lg;
+    border-top-right-radius: $radius-lg;
     cursor: grab;
     flex-shrink: 0;
   }
@@ -1612,6 +1613,8 @@ button {
     min-height: 0;
     width: 100%;
     overflow: hidden;
+    border-bottom-left-radius: $radius-lg;
+    border-bottom-right-radius: $radius-lg;
     background: #0f172a;
   }
 
@@ -1631,6 +1634,57 @@ button {
     border: none;
     display: block;
     background: #ffffff;
+  }
+
+  &__resize-e {
+    position: absolute;
+    top: 38px;
+    right: -6px;
+    bottom: 12px;
+    width: 8px;
+    cursor: ew-resize;
+    z-index: 6;
+
+    &:hover {
+      background: rgba(56, 189, 248, 0.28);
+      border-radius: 4px;
+    }
+  }
+
+  &__resize-s {
+    position: absolute;
+    left: 12px;
+    right: 12px;
+    bottom: -6px;
+    height: 8px;
+    cursor: ns-resize;
+    z-index: 6;
+
+    &:hover {
+      background: rgba(56, 189, 248, 0.28);
+      border-radius: 4px;
+    }
+  }
+
+  &__resize-se {
+    position: absolute;
+    right: -8px;
+    bottom: -8px;
+    width: 16px;
+    height: 16px;
+    z-index: 8;
+    cursor: nwse-resize;
+    border-radius: 50%;
+    background: $accent-sky-bright;
+    border: 2px solid #ffffff;
+    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.5);
+    opacity: 0.9;
+    transition: opacity 0.15s ease, transform 0.12s ease;
+
+    &:hover {
+      opacity: 1;
+      transform: scale(1.12);
+    }
   }
 }
 

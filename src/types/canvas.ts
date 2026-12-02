@@ -203,6 +203,10 @@ export interface DesmosObject extends BaseCanvasObject {
   url: string;
   embedUrl: string;
   extractedExpressions?: string[];
+  thumbUrl?: string;
+  snapshotDataUrl?: string;
+  xRange?: [number, number];
+  yRange?: [number, number];
 }
 
 export type CanvasObject =

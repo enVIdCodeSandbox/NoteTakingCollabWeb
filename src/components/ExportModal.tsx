@@ -1,8 +1,13 @@
 'use client';
 
 import React, { useState } from 'react';
-import { X, Download, Film, FileImage, FileText, FileCode } from 'lucide-react';
-import { STANDARD_PAGE_SIZES, type NotebookDocument, type PageSizePreset } from '../types/canvas';
+import { X, Download, Film, FileImage, FileText, FileCode, Camera } from 'lucide-react';
+import {
+  STANDARD_PAGE_SIZES,
+  type DesmosObject,
+  type NotebookDocument,
+  type PageSizePreset,
+} from '../types/canvas';
 import {
   exportSimulationVideo,
   exportStaticDocument,
@@ -31,6 +36,8 @@ export function ExportModal({ doc, liveSimStates, onClose }: ExportModalProps) {
   const [progress, setProgress] = useState(0);
 
   const simCount = doc.objects.filter((o) => o.type === 'simulation').length;
+  const desmosObjs = doc.objects.filter((o): o is DesmosObject => o.type === 'desmos');
+  const desmosReadyCount = desmosObjs.filter((d) => Boolean(d.snapshotDataUrl || d.thumbUrl)).length;
 
   const handleStaticExport = async (fmt: StaticExportFormat) => {
     setBusy(true);
@@ -178,6 +185,23 @@ export function ExportModal({ doc, liveSimStates, onClose }: ExportModalProps) {
                   />
                 </div>
               </div>
+
+              {desmosObjs.length > 0 && (
+                <div className="ab-card-box" style={{ padding: '8px 12px', fontSize: 11.5 }}>
+                  <div className="ab-row ab-row--between ab-row--wrap" style={{ gap: 8 }}>
+                    <div className="ab-row" style={{ gap: 6 }}>
+                      <Camera size={14} color="#34d399" />
+                      <span>
+                        <strong>Desmos Views Included:</strong> {desmosReadyCount}/{desmosObjs.length} with
+                        image/snapshot (others render clean vector Desmos sidebar + graph).
+                      </span>
+                    </div>
+                    <span className="ab-muted" style={{ fontSize: 11 }}>
+                      Tip: click <strong>Snap</strong> on a Desmos card header to capture custom equations before exporting.
+                    </span>
+                  </div>
+                </div>
+              )}
 
               <div className="ab-grid-2">
                 {staticFormats.map((f) => (
