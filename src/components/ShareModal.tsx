@@ -49,12 +49,21 @@ export function ShareModal({
     api
       .getServerInfo()
       .then((info) => {
+        const currentHost = window.location.hostname;
         const host =
-          window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1'
-            ? info.lanIps[0] || window.location.hostname
-            : window.location.hostname;
-        const port = window.location.port || String(info.port);
-        const url = `${window.location.protocol}//${host}${port ? `:${port}` : ''}/?notebook=${notebookId}&code=${shareCode}`;
+          currentHost === 'localhost' || currentHost === '127.0.0.1'
+            ? info.lanIps[0] || currentHost
+            : currentHost;
+        const isIpOrLocal =
+          host === 'localhost' ||
+          /^(\d{1,3}\.){3}\d{1,3}$/.test(host) ||
+          host.includes(':');
+        const portPart = isIpOrLocal
+          ? `:${window.location.port || String(info.port)}`
+          : window.location.port
+            ? `:${window.location.port}`
+            : '';
+        const url = `${window.location.protocol}//${host}${portPart}/?notebook=${notebookId}&code=${shareCode}`;
         setShareUrl(url);
         QRCode.toDataURL(url, { width: 150, margin: 1 }).then(setQrDataUrl).catch(() => {});
       })

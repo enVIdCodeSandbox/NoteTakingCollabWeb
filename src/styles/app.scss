@@ -487,9 +487,26 @@ button {
       display: block;
     }
 
-    &:hover .ab-obj__filename {
+    &:hover .ab-obj__filename,
+    &:hover .ab-obj__media-actions {
       opacity: 1;
     }
+  }
+
+  &.is-selected &__media-actions {
+    opacity: 1;
+  }
+
+  &__media-actions {
+    position: absolute;
+    top: 6px;
+    right: 6px;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    opacity: 0;
+    transition: opacity 0.15s ease;
+    z-index: 4;
   }
 
   &__filename {
@@ -2110,4 +2127,188 @@ button {
     object-fit: contain;
     display: block;
   }
+}
+
+/* --- Customizable Keybinds Modal --- */
+.ab-keybinds-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: $radius-md;
+  background: $bg-input;
+  border: 1px solid $border-subtle;
+  min-width: 210px;
+  flex: 1;
+
+  input {
+    background: transparent;
+    border: none;
+    outline: none;
+    color: $text-primary;
+    font-size: 12.5px;
+    width: 100%;
+  }
+}
+
+.ab-keybinds-list {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid $border-subtle;
+  border-radius: $radius-lg;
+  background: $bg-input;
+  max-height: 52vh;
+  overflow-y: auto;
+}
+
+.ab-keybinds-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 9px 14px;
+  border-bottom: 1px solid $border-subtle;
+
+  &:last-child {
+    border-bottom: none;
+  }
+
+  &__info {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+
+  &__label {
+    font-size: 13px;
+    font-weight: 600;
+    color: $text-primary;
+  }
+}
+
+.ab-keybind-pill {
+  min-width: 96px;
+  padding: 5px 11px;
+  border-radius: 7px;
+  background: $bg-surface;
+  border: 1px solid $border-strong;
+  color: #7dd3fc;
+  font-family: $font-mono;
+  font-size: 12px;
+  font-weight: 700;
+  text-align: center;
+  transition: border-color 0.12s ease, background 0.12s ease, box-shadow 0.12s ease;
+
+  &:hover {
+    border-color: $accent-sky-bright;
+    background: $bg-surface-elevated;
+  }
+
+  &.is-recording {
+    border-color: #fbbf24;
+    background: rgba(245, 158, 11, 0.18);
+    color: #fde68a;
+    box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.28);
+  }
+
+  &.is-unbound {
+    color: $text-muted;
+    border-style: dashed;
+    font-weight: 500;
+  }
+}
+
+/* --- Desmos-Style Equation Input & Corner Special Symbol Pad --- */
+.ab-desmos-input-wrap {
+  position: relative;
+}
+
+.ab-desmos-corner-btn {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  z-index: 2;
+}
+
+.ab-symbol-pad {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding: 10px;
+  border-radius: $radius-md;
+  background: rgba(9, 14, 26, 0.96);
+  border: 1px solid rgba(56, 189, 248, 0.42);
+
+  &__btn {
+    min-width: 34px;
+    height: 30px;
+    padding: 0 7px;
+    border-radius: 6px;
+    background: $bg-surface;
+    border: 1px solid $border-subtle;
+    color: $text-primary;
+    font-size: 12.5px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    transition: border-color 0.12s ease, background 0.12s ease;
+
+    &:hover {
+      background: rgba(56, 189, 248, 0.2);
+      border-color: $accent-sky-bright;
+    }
+  }
+}
+
+.ab-obj__math-box.is-inline-editing {
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: flex-start;
+  gap: 8px;
+  overflow: visible;
+  min-height: 92px;
+  height: auto !important;
+  z-index: 25;
+  border-color: $accent-sky-bright;
+  box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.35), $shadow-panel;
+}
+
+.ab-inline-math-bar {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding-top: 6px;
+  border-top: 1px solid rgba(148, 163, 184, 0.2);
+
+  &__input {
+    flex: 1;
+    min-width: 140px;
+    padding: 5px 8px;
+    border-radius: 6px;
+    background: rgba(9, 14, 26, 0.92);
+    border: 1px solid rgba(56, 189, 248, 0.45);
+    color: #f8fafc;
+    font-family: $font-mono;
+    font-size: 12px;
+    outline: none;
+  }
+}
+
+.ab-inline-math-pad {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  width: 310px;
+  max-width: 82vw;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 8px;
+  border-radius: $radius-md;
+  background: rgba(9, 14, 26, 0.98);
+  border: 1px solid rgba(56, 189, 248, 0.5);
+  box-shadow: $shadow-panel;
+  z-index: 40;
 }

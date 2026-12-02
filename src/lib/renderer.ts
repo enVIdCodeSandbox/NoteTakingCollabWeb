@@ -60,6 +60,45 @@ export function getPageNumberAtWorldY(doc: NotebookDocument, worldY: number): nu
   return Math.max(1, Math.floor((worldY - PAGE_OFFSET_Y) / stride) + 1);
 }
 
+export function isPointInsidePagedArea(doc: NotebookDocument, pt: { x: number; y: number }): boolean {
+  if (doc.mode !== 'paged') return true;
+  if (pt.x < PAGE_OFFSET_X || pt.x > PAGE_OFFSET_X + doc.pageWidth) return false;
+  if (pt.y < PAGE_OFFSET_Y) return false;
+  if (doc.seamlessExport) return true;
+  const stride = Math.max(100, getPageStride(doc));
+  const relY = (pt.y - PAGE_OFFSET_Y) % stride;
+  return relY <= doc.pageHeight;
+}
+
+export function clampPointToPagedBounds(doc: NotebookDocument, pt: { x: number; y: number }): { x: number; y: number } {
+  if (doc.mode !== 'paged') return pt;
+  const pad = 2;
+  const x = Math.max(PAGE_OFFSET_X + pad, Math.min(PAGE_OFFSET_X + doc.pageWidth - pad, pt.x));
+  let y = Math.max(PAGE_OFFSET_Y + pad, pt.y);
+  if (!doc.seamlessExport) {
+    const stride = Math.max(100, getPageStride(doc));
+    const pageIdx = Math.max(0, Math.floor((y - PAGE_OFFSET_Y) / stride));
+    const pageTop = PAGE_OFFSET_Y + pageIdx * stride;
+    const pageBot = pageTop + doc.pageHeight - pad;
+    if (y > pageBot) y = pageBot;
+  }
+  return { x, y };
+}
+
+export function clampRectToPagedBounds(
+  doc: NotebookDocument,
+  x: number,
+  y: number,
+  width: number,
+  height: number
+): { x: number; y: number; width: number; height: number } {
+  if (doc.mode !== 'paged') return { x, y, width, height };
+  const clampedW = Math.min(width, Math.max(80, doc.pageWidth - 16));
+  const clampedX = Math.max(PAGE_OFFSET_X + 8, Math.min(PAGE_OFFSET_X + doc.pageWidth - clampedW - 8, x));
+  const clampedY = Math.max(PAGE_OFFSET_Y + 8, y);
+  return { x: clampedX, y: clampedY, width: clampedW, height };
+}
+
 export function getTemplateColors(template: PaperTemplate) {
   switch (template) {
     case 'light-grid':
@@ -200,11 +239,24 @@ function drawVisiblePages(
   const pw = doc.pageWidth * vp.zoom;
   const ph = doc.pageHeight * vp.zoom;
 
+  // Shade outside-page printable boundaries so users clearly see the PDF writable area
+  ctx.fillStyle = 'rgba(2, 6, 23, 0.5)';
+  if (px > 0) ctx.fillRect(0, 0, px, height);
+  if (px + pw < width) ctx.fillRect(px + pw, 0, width - (px + pw), height);
+  const firstPageTopPx = vp.y + PAGE_OFFSET_Y * vp.zoom;
+  if (firstPageTopPx > 0) ctx.fillRect(px, 0, pw, firstPageTopPx);
+
   for (let i = firstIdx; i <= lastIdx; i++) {
     const py = vp.y + (PAGE_OFFSET_Y + i * stride) * vp.zoom;
     if (py + ph < -40 || py > height + 40) continue;
 
-    ctx.strokeStyle = 'rgba(56, 189, 248, 0.48)';
+    // Shade page gap between pages
+    if (stride > doc.pageHeight) {
+      ctx.fillStyle = 'rgba(2, 6, 23, 0.5)';
+      ctx.fillRect(px, py + ph, pw, (stride - doc.pageHeight) * vp.zoom);
+    }
+
+    ctx.strokeStyle = 'rgba(56, 189, 248, 0.55)';
     ctx.lineWidth = 1.5;
     ctx.setLineDash([7, 5]);
     ctx.strokeRect(px, py, pw, ph);
@@ -212,7 +264,7 @@ function drawVisiblePages(
 
     ctx.fillStyle = 'rgba(148, 163, 184, 0.85)';
     ctx.font = '600 11px monospace';
-    ctx.fillText(`Page ${i + 1} · ${wIn}×${hIn} in`, px + 8, py - 8);
+    ctx.fillText(`Page ${i + 1} · ${wIn}×${hIn} in (PDF Area)`, px + 8, py - 8);
   }
   ctx.restore();
 }
@@ -404,10 +456,10 @@ export function getDocumentBounds(doc: NotebookDocument): WorldBounds {
     const contentPages = Number.isFinite(maxY) ? getPageNumberAtWorldY(doc, maxY) : 1;
     const totalPages = Math.max(doc.pageCount, contentPages);
     return {
-      minX: PAGE_OFFSET_X - 20,
-      minY: PAGE_OFFSET_Y - 20,
-      maxX: PAGE_OFFSET_X + doc.pageWidth + 20,
-      maxY: PAGE_OFFSET_Y + totalPages * stride + 20,
+      minX: PAGE_OFFSET_X,
+      minY: PAGE_OFFSET_Y,
+      maxX: PAGE_OFFSET_X + doc.pageWidth,
+      maxY: PAGE_OFFSET_Y + totalPages * stride,
     };
   }
 

@@ -240,6 +240,147 @@ export function autoFormatLatex(input: string): string {
   return expandMathKeywords(input, true);
 }
 
+export const DESMOS_SPECIAL_SYMBOLS: { label: string; latex: string; insert: string; cursorOffset?: number }[] = [
+  { label: 'Fraction', latex: String.raw`\frac{a}{b}`, insert: String.raw`\frac{}{}`, cursorOffset: -3 },
+  { label: 'Root √', latex: String.raw`\sqrt{x}`, insert: String.raw`\sqrt{}`, cursorOffset: -1 },
+  { label: 'Power x²', latex: 'x^n', insert: '^{}', cursorOffset: -1 },
+  { label: 'Sub xₙ', latex: 'x_n', insert: '_{}', cursorOffset: -1 },
+  { label: 'Integral', latex: String.raw`\int`, insert: String.raw`\int_{}^{} `, cursorOffset: -5 },
+  { label: 'Double ∫∫', latex: String.raw`\iint`, insert: String.raw`\iint_{} `, cursorOffset: -2 },
+  { label: 'Contour ∮', latex: String.raw`\oint`, insert: String.raw`\oint_{} `, cursorOffset: -2 },
+  { label: 'Sum Σ', latex: String.raw`\sum`, insert: String.raw`\sum_{n=0}^{\infty} ` },
+  { label: 'Limit', latex: String.raw`\lim`, insert: String.raw`\lim_{x \to \infty} ` },
+  { label: 'Matrix', latex: String.raw`\begin{bmatrix}a&b\\c&d\end{bmatrix}`, insert: String.raw`\begin{bmatrix} a & b \\ c & d \end{bmatrix}` },
+  { label: 'α', latex: String.raw`\alpha`, insert: String.raw`\alpha ` },
+  { label: 'β', latex: String.raw`\beta`, insert: String.raw`\beta ` },
+  { label: 'γ', latex: String.raw`\gamma`, insert: String.raw`\gamma ` },
+  { label: 'δ', latex: String.raw`\delta`, insert: String.raw`\delta ` },
+  { label: 'ε', latex: String.raw`\varepsilon`, insert: String.raw`\varepsilon ` },
+  { label: 'θ', latex: String.raw`\theta`, insert: String.raw`\theta ` },
+  { label: 'λ', latex: String.raw`\lambda`, insert: String.raw`\lambda ` },
+  { label: 'μ', latex: String.raw`\mu`, insert: String.raw`\mu ` },
+  { label: 'π', latex: String.raw`\pi`, insert: String.raw`\pi ` },
+  { label: 'ρ', latex: String.raw`\rho`, insert: String.raw`\rho ` },
+  { label: 'σ', latex: String.raw`\sigma`, insert: String.raw`\sigma ` },
+  { label: 'φ', latex: String.raw`\phi`, insert: String.raw`\phi ` },
+  { label: 'ψ', latex: String.raw`\psi`, insert: String.raw`\psi ` },
+  { label: 'ω', latex: String.raw`\omega`, insert: String.raw`\omega ` },
+  { label: 'Δ', latex: String.raw`\Delta`, insert: String.raw`\Delta ` },
+  { label: 'Ω', latex: String.raw`\Omega`, insert: String.raw`\Omega ` },
+  { label: '∂', latex: String.raw`\partial`, insert: String.raw`\partial ` },
+  { label: '∇', latex: String.raw`\nabla`, insert: String.raw`\nabla ` },
+  { label: 'ħ', latex: String.raw`\hbar`, insert: String.raw`\hbar ` },
+  { label: '∞', latex: String.raw`\infty`, insert: String.raw`\infty ` },
+  { label: '±', latex: String.raw`\pm`, insert: String.raw`\pm ` },
+  { label: '×', latex: String.raw`\times`, insert: String.raw`\times ` },
+  { label: '·', latex: String.raw`\cdot`, insert: String.raw`\cdot ` },
+  { label: '≤', latex: String.raw`\le`, insert: String.raw`\le ` },
+  { label: '≥', latex: String.raw`\ge`, insert: String.raw`\ge ` },
+  { label: '≠', latex: String.raw`\neq`, insert: String.raw`\neq ` },
+  { label: '→', latex: String.raw`\to`, insert: String.raw`\to ` },
+  { label: 'vec', latex: String.raw`\vec{v}`, insert: String.raw`\vec{}`, cursorOffset: -1 },
+];
+
+const DESMOS_INSTANT_SYMBOLS = [
+  'alpha',
+  'beta',
+  'gamma',
+  'delta',
+  'epsilon',
+  'varepsilon',
+  'zeta',
+  'eta',
+  'theta',
+  'vartheta',
+  'iota',
+  'kappa',
+  'lambda',
+  'mu',
+  'nu',
+  'xi',
+  'pi',
+  'rho',
+  'sigma',
+  'tau',
+  'upsilon',
+  'phi',
+  'varphi',
+  'chi',
+  'psi',
+  'omega',
+  'Gamma',
+  'Delta',
+  'Theta',
+  'Lambda',
+  'Xi',
+  'Pi',
+  'Sigma',
+  'Phi',
+  'Psi',
+  'Omega',
+  'hbar',
+  'nabla',
+  'partial',
+  'times',
+  'cdot',
+  'approx',
+  'propto',
+  'equiv',
+].join('|');
+
+/**
+ * Desmos-style live equation formatting:
+ * - Typing `/` after a term converts `num/` -> `\frac{num}{}` with cursor inside denominator `{|}`
+ * - Typing `sqrt` converts immediately to `\sqrt{}` with cursor inside `{|}`
+ * - Greek/physics names (`alpha`, `theta`, `pi`, `partial`, `nabla`, `hbar`, `infty`, `->`, `<=`, etc.)
+ *   expand automatically without interrupting prefixes like `in` inside `sin`.
+ */
+export function formatDesmosInput(raw: string, cursorPos: number): { value: string; cursor: number } {
+  let before = raw.slice(0, cursorPos);
+  const after = raw.slice(cursorPos);
+
+  // 1. Typing `/` right after a numerator expression -> \frac{num}{}
+  const fracMatch = before.match(/(?<!\\)(?:^|([\s=+\-(,;]))(\([^()]+\)|\\partial\s+[a-zA-Z]+|\\[a-zA-Z]+(?:\^[a-zA-Z0-9])?|[a-zA-Z0-9_]+(?:\^[a-zA-Z0-9{}]+)?)\/$/);
+  if (fracMatch) {
+    const prefix = fracMatch[1] || '';
+    const rawNum = fracMatch[2];
+    const cleanNum =
+      rawNum.startsWith('(') && rawNum.endsWith(')') ? rawNum.slice(1, -1) : rawNum;
+    const matchStart = before.length - fracMatch[0].length;
+    const nextBefore = before.slice(0, matchStart) + prefix + `\\frac{${cleanNum}}{`;
+    const nextAfter = '}' + after;
+    return { value: nextBefore + nextAfter, cursor: nextBefore.length };
+  }
+
+  // 2. Typing `sqrt` -> \sqrt{}
+  if (/(?<!\\)\bsqrt$/.test(before)) {
+    const nextBefore = before.slice(0, -4) + '\\sqrt{';
+    const nextAfter = '}' + after;
+    return { value: nextBefore + nextAfter, cursor: nextBefore.length };
+  }
+
+  // 3. Immediate `infinity` / `infty` / `integral`
+  if (/(?<!\\)\b(?:infinity|infty)$/.test(before)) {
+    before = before.replace(/(?<!\\)\b(?:infinity|infty)$/, '\\infty ');
+    return { value: before + after, cursor: before.length };
+  }
+  if (/(?<!\\)\bintegral$/.test(before)) {
+    before = before.replace(/(?<!\\)\bintegral$/, '\\int ');
+    return { value: before + after, cursor: before.length };
+  }
+
+  // 4. Instant unambiguous Greek/physics words at cursor (except when followed by letters)
+  const instRe = new RegExp(`(?<!\\\\)\\b(${DESMOS_INSTANT_SYMBOLS})$`);
+  if (instRe.test(before) && !/^[a-zA-Z]/.test(after)) {
+    before = before.replace(instRe, '\\$1 ');
+    return { value: before + after, cursor: before.length };
+  }
+
+  // 5. Boundary-triggered operators & short keywords (`alpha `, `sin(`, `inf `, `->`, `<=`, `>=`, `!=`)
+  const expandedBefore = expandMathKeywords(before, false);
+  return { value: expandedBefore + after, cursor: expandedBefore.length };
+}
+
 export function renderLatexToHtml(latex: string, displayMode = true): { html: string; error?: string } {
   try {
     const html = katex.renderToString(latex || String.raw`\text{Empty}`, {

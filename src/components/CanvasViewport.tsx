@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Trash2, FileText, Download, Edit3, MessageSquare, CheckCircle2, Sparkles, ExternalLink, Lock, Unlock, Wand2, X } from 'lucide-react';
+import { Trash2, FileText, Download, Edit3, MessageSquare, CheckCircle2, Sparkles, ExternalLink, Lock, Unlock, Wand2, X, Keyboard, Check, Copy } from 'lucide-react';
 import type {
   CanvasComment,
   CanvasObject,
@@ -17,14 +17,25 @@ import type {
   Viewport,
 } from '../types/canvas';
 import {
+  clampPointToPagedBounds,
+  clampRectToPagedBounds,
   drawPaperBackground,
   drawStroke,
   getPageNumberAtWorldY,
+  getPageStride,
   getStrokeBBox,
   getViewportWorldBounds,
   intersectsBounds,
+  isPointInsidePagedArea,
+  PAGE_OFFSET_X,
+  PAGE_OFFSET_Y,
 } from '../lib/renderer';
-import { renderLatexToHtml } from '../lib/latex';
+import {
+  autoFormatLatex,
+  DESMOS_SPECIAL_SYMBOLS,
+  formatDesmosInput,
+  renderLatexToHtml,
+} from '../lib/latex';
 import { interpretHumanMath } from '../lib/mathInterpreter';
 import { SimulationCard } from './SimulationCard';
 import { GraphCard } from './GraphCard';
@@ -62,6 +73,8 @@ interface CanvasViewportProps {
   onUpsertComment: (c: CanvasComment) => void;
   onDeleteComment: (id: string) => void;
   onEnsurePageCount?: (minPages: number) => void;
+  onBlockedOutsidePage?: () => void;
+  onToast?: (msg: string) => void;
   onCursorMove: (pt: { x: number; y: number }) => void;
   onDropFiles: (files: FileList, worldPt: { x: number; y: number }) => void;
 }
@@ -125,6 +138,8 @@ export function CanvasViewport({
   onUpsertComment,
   onDeleteComment,
   onEnsurePageCount,
+  onBlockedOutsidePage,
+  onToast,
   onCursorMove,
   onDropFiles,
 }: CanvasViewportProps) {
@@ -133,6 +148,9 @@ export function CanvasViewport({
   const [dims, setDims] = useState({ w: 1200, h: 800 });
   const [selectedObjId, setSelectedObjId] = useState<string | null>(null);
   const [editingTextId, setEditingTextId] = useState<string | null>(null);
+  const [editingMathId, setEditingMathId] = useState<string | null>(null);
+  const [showInlineSymPad, setShowInlineSymPad] = useState(false);
+  const inlineMathInputRef = useRef<HTMLInputElement | null>(null);
   const [openCommentId, setOpenCommentId] = useState<string | null>(null);
   const [replyDraft, setReplyDraft] = useState('');
   const [spaceDown, setSpaceDown] = useState(false);
@@ -171,12 +189,76 @@ export function CanvasViewport({
     return () => ro.disconnect();
   }, []);
 
+  const copyImageToClipboard = async (src: string, name?: string) => {
+    try {
+      const resp = await fetch(src);
+      const blob = await resp.blob();
+      const pngBlob =
+        blob.type === 'image/png'
+          ? blob
+          : await new Promise<Blob>((resolve, reject) => {
+              const objUrl = URL.createObjectURL(blob);
+              const img = new Image();
+              img.crossOrigin = 'anonymous';
+              img.onload = () => {
+                const c = document.createElement('canvas');
+                c.width = img.naturalWidth || img.width;
+                c.height = img.naturalHeight || img.height;
+                c.getContext('2d')!.drawImage(img, 0, 0);
+                URL.revokeObjectURL(objUrl);
+                c.toBlob((b) => (b ? resolve(b) : reject(new Error('PNG encode failed'))), 'image/png');
+              };
+              img.onerror = () => {
+                URL.revokeObjectURL(objUrl);
+                reject(new Error('Image load failed'));
+              };
+              img.src = objUrl;
+            });
+
+      if (typeof ClipboardItem !== 'undefined' && navigator.clipboard?.write) {
+        await navigator.clipboard.write([new ClipboardItem({ 'image/png': pngBlob })]);
+        onToast?.(`Copied "${name || 'image'}" to clipboard!`);
+        return;
+      }
+    } catch {
+      // Fallback below
+    }
+    try {
+      await navigator.clipboard.writeText(new URL(src, window.location.origin).href);
+      onToast?.('Copied image link to clipboard!');
+    } catch {
+      onToast?.('Browser blocked clipboard copy.');
+    }
+  };
+
   useEffect(() => {
     const down = (e: KeyboardEvent) => {
       if (e.code === 'Space' && !(e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement)) {
         setSpaceDown(true);
       }
-      if ((e.key === 'Delete' || e.key === 'Backspace') && !editingTextId) {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'c' && selectedObjId) {
+        if (!(e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement)) {
+          const sel = doc.objects.find((o) => o.id === selectedObjId);
+          if (sel?.type === 'image') {
+            e.preventDefault();
+            copyImageToClipboard(sel.src, sel.originalFilename || sel.alt);
+            return;
+          }
+          if (sel?.type === 'video') {
+            e.preventDefault();
+            navigator.clipboard?.writeText(new URL(sel.src, window.location.origin).href).catch(() => {});
+            onToast?.(`Copied video link "${sel.originalFilename}"!`);
+            return;
+          }
+          if (sel?.type === 'math') {
+            e.preventDefault();
+            navigator.clipboard?.writeText(sel.latex).catch(() => {});
+            onToast?.('Copied LaTeX equation!');
+            return;
+          }
+        }
+      }
+      if ((e.key === 'Delete' || e.key === 'Backspace') && !editingTextId && !editingMathId) {
         if (!(e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement)) {
           if (selectedStrokeIds.length > 0 && !readOnly) {
             onEraseStrokes(selectedStrokeIds);
@@ -189,8 +271,13 @@ export function CanvasViewport({
           }
         }
       }
-      if (e.key === 'Escape' && selectedStrokeIds.length > 0) {
-        onSelectStrokeIds([]);
+      if (e.key === 'Escape') {
+        if (editingMathId) {
+          setEditingMathId(null);
+          setShowInlineSymPad(false);
+        }
+        if (editingTextId) setEditingTextId(null);
+        if (selectedStrokeIds.length > 0) onSelectStrokeIds([]);
       }
     };
     const up = (e: KeyboardEvent) => {
@@ -202,7 +289,40 @@ export function CanvasViewport({
       window.removeEventListener('keydown', down);
       window.removeEventListener('keyup', up);
     };
-  }, [selectedObjId, selectedStrokeIds, editingTextId, readOnly, onDeleteObject, onEraseStrokes, onSelectStrokeIds]);
+  }, [selectedObjId, selectedStrokeIds, editingTextId, editingMathId, readOnly, doc.objects, onDeleteObject, onEraseStrokes, onSelectStrokeIds, onToast]);
+
+  // Non-passive native wheel listener so scroll / Ctrl+wheel / trackpad pinch ALWAYS zooms canvas, NEVER the browser
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const rect = el.getBoundingClientRect();
+      const mx = e.clientX - rect.left;
+      const my = e.clientY - rect.top;
+
+      if (e.shiftKey && !e.ctrlKey && !e.metaKey) {
+        setViewport((vp) => ({ ...vp, x: vp.x - e.deltaX - e.deltaY, y: vp.y }));
+        return;
+      }
+
+      const speed = e.ctrlKey || e.metaKey ? 0.008 : 0.0018;
+      const rawFactor = Math.exp(-e.deltaY * speed);
+      const factor = Math.max(0.75, Math.min(1.35, rawFactor));
+      setViewport((vp) => {
+        const nextZoom = Math.max(0.15, Math.min(5, vp.zoom * factor));
+        const ratio = nextZoom / vp.zoom;
+        return {
+          zoom: nextZoom,
+          x: mx - (mx - vp.x) * ratio,
+          y: my - (my - vp.y) * ratio,
+        };
+      });
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, [setViewport]);
 
   const selectedStrokeSet = useMemo(() => new Set(selectedStrokeIds), [selectedStrokeIds]);
 
@@ -270,6 +390,24 @@ export function CanvasViewport({
 
     const layerMap = new Map(doc.layers.map((l) => [l.id, l]));
     const drag = draggingStrokesRef.current;
+
+    // Clip all ink inside printable page area when in Paged PDF mode
+    ctx.save();
+    if (doc.mode === 'paged') {
+      ctx.beginPath();
+      if (doc.seamlessExport) {
+        const totalH = Math.max(doc.pageHeight, doc.pageCount * getPageStride(doc));
+        ctx.rect(PAGE_OFFSET_X, PAGE_OFFSET_Y, doc.pageWidth, totalH * 2);
+      } else {
+        const stride = Math.max(100, getPageStride(doc));
+        const visPages = Math.max(doc.pageCount, getPageNumberAtWorldY(doc, viewBounds.maxY) + 1);
+        for (let p = 0; p < visPages; p++) {
+          ctx.rect(PAGE_OFFSET_X, PAGE_OFFSET_Y + p * stride, doc.pageWidth, doc.pageHeight);
+        }
+      }
+      ctx.clip();
+    }
+
     let rendered = 0;
     for (const s of doc.strokes) {
       const layer = layerMap.get(s.layerId);
@@ -304,6 +442,7 @@ export function CanvasViewport({
     if (activeStrokeRef.current) {
       drawStroke(ctx, activeStrokeRef.current, 1, viewport.zoom);
     }
+    ctx.restore();
 
     if (selectionBBox) {
       const dx = drag?.dx || 0;
@@ -357,7 +496,8 @@ export function CanvasViewport({
   }, [dims, doc, viewport, viewBounds, remoteLiveStrokes, selectedStrokeSet, selectionBBox]);
 
   const screenToWorld = (clientX: number, clientY: number) => {
-    const rect = containerRef.current!.getBoundingClientRect();
+    const rect = containerRef.current?.getBoundingClientRect();
+    if (!rect) return { x: 0, y: 0 };
     return {
       x: (clientX - rect.left - viewport.x) / viewport.zoom,
       y: (clientY - rect.top - viewport.y) / viewport.zoom,
@@ -422,7 +562,8 @@ export function CanvasViewport({
     if (activePointersRef.current.size === 2) {
       const pts = Array.from(activePointersRef.current.values());
       const dist = Math.max(10, Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y));
-      const rect = containerRef.current!.getBoundingClientRect();
+      const rect = containerRef.current?.getBoundingClientRect();
+      if (!rect) return;
       const midX = (pts[0].x + pts[1].x) * 0.5 - rect.left;
       const midY = (pts[0].y + pts[1].y) * 0.5 - rect.top;
       if (activeStrokeRef.current) {
@@ -442,14 +583,19 @@ export function CanvasViewport({
         vpX: viewport.x,
         vpY: viewport.y,
       };
-      e.currentTarget.setPointerCapture(e.pointerId);
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {}
       return;
     }
 
     setSelectedObjId(null);
     setEditingTextId(null);
+    setEditingMathId(null);
+    setShowInlineSymPad(false);
 
-    const worldPt = screenToWorld(e.clientX, e.clientY);
+    const rawWorldPt = screenToWorld(e.clientX, e.clientY);
+    const worldPt = clampPointToPagedBounds(doc, rawWorldPt);
 
     if (tool === 'comment') {
       if (canComment) onAddCommentAt(worldPt);
@@ -460,20 +606,28 @@ export function CanvasViewport({
     const activeLayer = doc.layers.find((l) => l.id === activeLayerId);
     if (activeLayer?.locked) return;
 
+    if (doc.mode === 'paged' && !isPointInsidePagedArea(doc, rawWorldPt)) {
+      if (tool === 'text' || INK_TOOLS.has(tool)) {
+        onBlockedOutsidePage?.();
+        return;
+      }
+    }
+
     if (tool === 'text') {
+      const clampedRect = clampRectToPagedBounds(doc, worldPt.x, worldPt.y, 260, 70);
       const newText: TextObject = {
         id: `txt-${Date.now().toString(36)}`,
         layerId: activeLayerId,
         type: 'text',
-        x: worldPt.x,
-        y: worldPt.y,
-        width: 260,
-        height: 70,
+        x: clampedRect.x,
+        y: clampedRect.y,
+        width: clampedRect.width,
+        height: clampedRect.height,
         text: 'Double-click to edit note...',
         color,
         fontSize: 18,
       };
-      maybeExpandPages(worldPt.y + 70);
+      maybeExpandPages(clampedRect.y + clampedRect.height);
       onUpsertObject(newText);
       setSelectedObjId(newText.id);
       setEditingTextId(newText.id);
@@ -536,7 +690,8 @@ export function CanvasViewport({
     if (activePointersRef.current.size >= 2 && pinchRef.current) {
       const pts = Array.from(activePointersRef.current.values());
       const newDist = Math.max(10, Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y));
-      const rect = containerRef.current!.getBoundingClientRect();
+      const rect = containerRef.current?.getBoundingClientRect();
+      if (!rect) return;
       const newMidX = (pts[0].x + pts[1].x) * 0.5 - rect.left;
       const newMidY = (pts[0].y + pts[1].y) * 0.5 - rect.top;
       const { dist, midX, midY, vp } = pinchRef.current;
@@ -550,33 +705,49 @@ export function CanvasViewport({
       return;
     }
 
-    const worldPt = screenToWorld(e.clientX, e.clientY);
+    const rawWorldPt = screenToWorld(e.clientX, e.clientY);
+    const worldPt = clampPointToPagedBounds(doc, rawWorldPt);
     onCursorMove(worldPt);
 
-    if (panningRef.current) {
-      const dx = e.clientX - panningRef.current.startX;
-      const dy = e.clientY - panningRef.current.startY;
+    const activePan = panningRef.current;
+    if (activePan) {
+      const dx = e.clientX - activePan.startX;
+      const dy = e.clientY - activePan.startY;
       setViewport((vp) => ({
         ...vp,
-        x: panningRef.current!.vpX + dx,
-        y: panningRef.current!.vpY + dy,
+        x: activePan.vpX + dx,
+        y: activePan.vpY + dy,
       }));
       return;
     }
 
-    if (draggingObjRef.current) {
-      const d = draggingObjRef.current;
-      const obj = doc.objects.find((o) => o.id === d.id);
+    const activeDrag = draggingObjRef.current;
+    if (activeDrag) {
+      const obj = doc.objects.find((o) => o.id === activeDrag.id);
       if (!obj) return;
-      const dx = (e.clientX - d.startX) / viewport.zoom;
-      const dy = (e.clientY - d.startY) / viewport.zoom;
-      if (d.mode === 'move') {
-        onUpsertObject({ ...obj, x: d.origX + dx, y: d.origY + dy });
+      const dx = (e.clientX - activeDrag.startX) / viewport.zoom;
+      const dy = (e.clientY - activeDrag.startY) / viewport.zoom;
+      if (activeDrag.mode === 'move') {
+        const clamped = clampRectToPagedBounds(
+          doc,
+          activeDrag.origX + dx,
+          activeDrag.origY + dy,
+          obj.width,
+          obj.height
+        );
+        onUpsertObject({ ...obj, x: clamped.x, y: clamped.y });
       } else {
+        const clamped = clampRectToPagedBounds(
+          doc,
+          obj.x,
+          obj.y,
+          Math.max(120, activeDrag.origW + dx),
+          Math.max(54, activeDrag.origH + dy)
+        );
         onUpsertObject({
           ...obj,
-          width: Math.max(120, d.origW + dx),
-          height: Math.max(54, d.origH + dy),
+          width: clamped.width,
+          height: clamped.height,
         });
       }
       return;
@@ -696,40 +867,6 @@ export function CanvasViewport({
     }
   };
 
-  const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
-    e.preventDefault();
-    const rect = containerRef.current!.getBoundingClientRect();
-    const mx = e.clientX - rect.left;
-    const my = e.clientY - rect.top;
-
-    if (e.ctrlKey || e.metaKey) {
-      const factor = e.deltaY < 0 ? 1.1 : 0.91;
-      setViewport((vp) => {
-        const nextZoom = Math.max(0.15, Math.min(5, vp.zoom * factor));
-        const ratio = nextZoom / vp.zoom;
-        return {
-          zoom: nextZoom,
-          x: mx - (mx - vp.x) * ratio,
-          y: my - (my - vp.y) * ratio,
-        };
-      });
-    } else if (doc.mode === 'paged' && !e.shiftKey) {
-      // Natural vertical scrolling through infinite pages
-      setViewport((vp) => ({ ...vp, x: vp.x - e.deltaX, y: vp.y - e.deltaY }));
-    } else {
-      const factor = e.deltaY < 0 ? 1.1 : 0.91;
-      setViewport((vp) => {
-        const nextZoom = Math.max(0.15, Math.min(5, vp.zoom * factor));
-        const ratio = nextZoom / vp.zoom;
-        return {
-          zoom: nextZoom,
-          x: mx - (mx - vp.x) * ratio,
-          y: my - (my - vp.y) * ratio,
-        };
-      });
-    }
-  };
-
   const startObjDrag = (e: React.PointerEvent, obj: CanvasObject, mode: 'move' | 'resize') => {
     e.stopPropagation();
     if (readOnly) return;
@@ -744,6 +881,56 @@ export function CanvasViewport({
       origW: obj.width,
       origH: obj.height,
     };
+  };
+
+  const handleDoubleClickCanvas = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (readOnly || anyModalOpen || tool === 'hand' || spaceDown) return;
+    const rawWorldPt = screenToWorld(e.clientX, e.clientY);
+
+    // If user double-clicked over an existing math/text box (even in Pen mode), open it inline!
+    const existingHit = [...doc.objects].reverse().find(
+      (o) =>
+        (o.type === 'math' || o.type === 'text') &&
+        rawWorldPt.x >= o.x &&
+        rawWorldPt.x <= o.x + o.width &&
+        rawWorldPt.y >= o.y &&
+        rawWorldPt.y <= o.y + o.height
+    );
+    if (existingHit) {
+      setSelectedObjId(existingHit.id);
+      if (existingHit.type === 'math') {
+        setEditingMathId(existingHit.id);
+        setShowInlineSymPad(false);
+      } else if (existingHit.type === 'text') {
+        setEditingTextId(existingHit.id);
+      }
+      return;
+    }
+
+    if (doc.mode === 'paged' && !isPointInsidePagedArea(doc, rawWorldPt)) {
+      onBlockedOutsidePage?.();
+      return;
+    }
+    const clamped = clampRectToPagedBounds(doc, rawWorldPt.x - 160, rawWorldPt.y - 36, 420, 96);
+    const newMath: MathObject = {
+      id: `math-${Date.now().toString(36)}`,
+      layerId: activeLayerId,
+      type: 'math',
+      x: clamped.x,
+      y: clamped.y,
+      width: clamped.width,
+      height: clamped.height,
+      latex: '',
+      color: '#f1f5f9',
+      fontSize: 22,
+      displayMode: true,
+      background: 'rgba(15, 23, 42, 0.82)',
+    };
+    maybeExpandPages(clamped.y + clamped.height);
+    onUpsertObject(newMath);
+    setSelectedObjId(newMath.id);
+    setEditingMathId(newMath.id);
+    setShowInlineSymPad(false);
   };
 
   const layerMap = new Map(doc.layers.map((l) => [l.id, l]));
@@ -767,12 +954,12 @@ export function CanvasViewport({
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
       onPointerCancel={handlePointerUp}
-      onWheel={handleWheel}
+      onDoubleClick={handleDoubleClickCanvas}
       onDragOver={(e) => e.preventDefault()}
       onDrop={(e) => {
         e.preventDefault();
         if (e.dataTransfer.files?.length) {
-          onDropFiles(e.dataTransfer.files, screenToWorld(e.clientX, e.clientY));
+          onDropFiles(e.dataTransfer.files, clampPointToPagedBounds(doc, screenToWorld(e.clientX, e.clientY)));
         }
       }}
       className={`ab-canvas-stage ${cursorClass}`}
@@ -794,6 +981,8 @@ export function CanvasViewport({
             obj.type === 'simulation' ||
             obj.type === 'graph' ||
             obj.type === 'video' ||
+            editingMathId === obj.id ||
+            editingTextId === obj.id ||
             !isDrawingMode ||
             selected;
 
@@ -810,6 +999,10 @@ export function CanvasViewport({
               }}
               onPointerDown={(e) => {
                 if (!interactive) return;
+                if (editingMathId === obj.id || editingTextId === obj.id) {
+                  e.stopPropagation();
+                  return;
+                }
                 if (obj.type !== 'simulation' && obj.type !== 'graph') {
                   startObjDrag(e, obj, 'move');
                 }
@@ -824,6 +1017,26 @@ export function CanvasViewport({
                     draggable={false}
                   />
                   {obj.originalFilename && <div className="ab-obj__filename">{obj.originalFilename}</div>}
+                  <div className="ab-obj__media-actions" onPointerDown={(e) => e.stopPropagation()}>
+                    <button
+                      type="button"
+                      onClick={() => copyImageToClipboard(obj.src, obj.originalFilename || obj.alt)}
+                      title="Copy Image to Clipboard (Ctrl+C)"
+                      className="ab-btn ab-btn--secondary ab-btn--icon"
+                      style={{ width: 24, height: 24 }}
+                    >
+                      <Copy size={12} />
+                    </button>
+                    <a
+                      href={obj.src}
+                      download={obj.originalFilename || 'image.png'}
+                      title="Download Original Image"
+                      className="ab-btn ab-btn--secondary ab-btn--icon"
+                      style={{ width: 24, height: 24 }}
+                    >
+                      <Download size={12} />
+                    </a>
+                  </div>
                 </div>
               )}
 
@@ -831,14 +1044,37 @@ export function CanvasViewport({
                 <div className="ab-obj__video-card">
                   <div className="ab-obj__video-card-bar">
                     <span className="ab-truncate">{obj.originalFilename}</span>
-                    <button
-                      onPointerDown={(e) => e.stopPropagation()}
-                      onClick={() => onDeleteObject(obj.id)}
-                      className="ab-btn ab-btn--danger ab-btn--icon"
-                      style={{ width: 22, height: 22 }}
-                    >
-                      <Trash2 size={13} />
-                    </button>
+                    <div className="ab-row" style={{ gap: 4 }} onPointerDown={(e) => e.stopPropagation()}>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          navigator.clipboard?.writeText(new URL(obj.src, window.location.origin).href).catch(() => {});
+                          onToast?.(`Copied video link "${obj.originalFilename}"!`);
+                        }}
+                        title="Copy Video Link (Ctrl+C)"
+                        className="ab-btn ab-btn--secondary ab-btn--icon"
+                        style={{ width: 22, height: 22 }}
+                      >
+                        <Copy size={12} />
+                      </button>
+                      <a
+                        href={obj.src}
+                        download={obj.originalFilename}
+                        title="Download Original Video"
+                        className="ab-btn ab-btn--secondary ab-btn--icon"
+                        style={{ width: 22, height: 22 }}
+                      >
+                        <Download size={12} />
+                      </a>
+                      <button
+                        onClick={() => onDeleteObject(obj.id)}
+                        className="ab-btn ab-btn--danger ab-btn--icon"
+                        style={{ width: 22, height: 22 }}
+                        title="Delete Video"
+                      >
+                        <Trash2 size={13} />
+                      </button>
+                    </div>
                   </div>
                   <video data-obj-id={obj.id} src={obj.src} controls onPointerDown={(e) => e.stopPropagation()} />
                 </div>
@@ -906,29 +1142,124 @@ export function CanvasViewport({
               })()}
 
               {obj.type === 'math' && (() => {
-                const graphHint = interpretHumanMath(obj.latex);
+                const isInlineEditing = editingMathId === obj.id;
+                const graphHint = !isInlineEditing ? interpretHumanMath(obj.latex) : null;
                 return (
                   <div
                     onDoubleClick={(e) => {
                       e.stopPropagation();
-                      onEditMath(obj);
+                      if (!readOnly) {
+                        setEditingMathId(obj.id);
+                        setShowInlineSymPad(false);
+                      }
                     }}
                     style={{
-                      backgroundColor: obj.background || 'rgba(15, 23, 42, 0.78)',
+                      backgroundColor: obj.background || 'rgba(15, 23, 42, 0.82)',
                       color: obj.color,
                       fontSize: obj.fontSize,
                     }}
-                    className="ab-obj__math-box"
+                    className={`ab-obj__math-box ${isInlineEditing ? 'is-inline-editing' : ''}`}
                   >
-                    <div dangerouslySetInnerHTML={{ __html: renderLatexToHtml(obj.latex, obj.displayMode).html }} />
-                    <button
-                      onPointerDown={(e) => e.stopPropagation()}
-                      onClick={() => onEditMath(obj)}
-                      title="Edit LaTeX"
-                      className="ab-obj__math-box-edit"
-                    >
-                      <Edit3 size={13} />
-                    </button>
+                    <div
+                      dangerouslySetInnerHTML={{
+                        __html: renderLatexToHtml(obj.latex || String.raw`\text{Type equation...}`, obj.displayMode).html,
+                      }}
+                    />
+
+                    {isInlineEditing ? (
+                      <div className="ab-inline-math-bar" onPointerDown={(e) => e.stopPropagation()}>
+                        <input
+                          ref={inlineMathInputRef}
+                          autoFocus
+                          type="text"
+                          value={obj.latex}
+                          placeholder="Type math (1/2, sqrt, theta, integral)..."
+                          onChange={(e) => {
+                            const pos = e.currentTarget.selectionStart ?? e.target.value.length;
+                            const res = formatDesmosInput(e.target.value, pos);
+                            onUpsertObject({ ...obj, latex: res.value });
+                            requestAnimationFrame(() => {
+                              inlineMathInputRef.current?.setSelectionRange(res.cursor, res.cursor);
+                            });
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              onUpsertObject({ ...obj, latex: autoFormatLatex(obj.latex) });
+                              setEditingMathId(null);
+                              setShowInlineSymPad(false);
+                            } else if (e.key === 'Escape') {
+                              e.preventDefault();
+                              setEditingMathId(null);
+                              setShowInlineSymPad(false);
+                            }
+                          }}
+                          className="ab-inline-math-bar__input"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setShowInlineSymPad((v) => !v)}
+                          title="Insert special symbols"
+                          className={`ab-btn ab-btn--icon ${showInlineSymPad ? 'ab-btn--primary' : 'ab-btn--secondary'}`}
+                          style={{ width: 26, height: 26 }}
+                        >
+                          <Keyboard size={13} />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onUpsertObject({ ...obj, latex: autoFormatLatex(obj.latex) });
+                            setEditingMathId(null);
+                            setShowInlineSymPad(false);
+                          }}
+                          title="Done (Enter)"
+                          className="ab-btn ab-btn--primary ab-btn--icon"
+                          style={{ width: 26, height: 26 }}
+                        >
+                          <Check size={13} />
+                        </button>
+
+                        {showInlineSymPad && (
+                          <div className="ab-inline-math-pad">
+                            {DESMOS_SPECIAL_SYMBOLS.map((sym) => (
+                              <button
+                                key={sym.label}
+                                type="button"
+                                onClick={() => {
+                                  const inp = inlineMathInputRef.current;
+                                  const pos = inp?.selectionStart ?? obj.latex.length;
+                                  const next =
+                                    obj.latex.slice(0, pos) + sym.insert + obj.latex.slice(pos);
+                                  const nextPos = Math.max(
+                                    0,
+                                    pos + sym.insert.length + (sym.cursorOffset ?? 0)
+                                  );
+                                  onUpsertObject({ ...obj, latex: next });
+                                  requestAnimationFrame(() => {
+                                    inp?.focus();
+                                    inp?.setSelectionRange(nextPos, nextPos);
+                                  });
+                                }}
+                                className="ab-symbol-pad__btn"
+                                title={sym.latex}
+                              >
+                                <span dangerouslySetInnerHTML={{ __html: renderLatexToHtml(sym.latex, false).html }} />
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    ) : (
+                      <button
+                        onPointerDown={(e) => e.stopPropagation()}
+                        onClick={() => onEditMath(obj)}
+                        title="Open Full Equation Dialog"
+                        className="ab-obj__math-box-edit"
+                      >
+                        <Edit3 size={13} />
+                      </button>
+                    )}
+
                     {graphHint && (
                       <button
                         type="button"
@@ -1119,8 +1450,10 @@ export function CanvasViewport({
             const layer = layerMap.get(dObj.layerId);
             if (layer && !layer.visible) return null;
             const selected = selectedObjId === dObj.id;
-            const iframeInteractive = !anyModalOpen && (!isDrawingMode || !!unlockedDesmos[dObj.id]);
-            const cardInteractive = !isDrawingMode || !!unlockedDesmos[dObj.id] || selected;
+            const isUnlocked = unlockedDesmos[dObj.id] !== false;
+            const iframeInteractive = !anyModalOpen && isUnlocked;
+            const cardInteractive = isUnlocked || selected || !isDrawingMode;
+            const interactiveSrc = dObj.embedUrl.replace(/[?&]embed\b/i, '') || dObj.url;
             return (
               <div
                 key={dObj.id}
@@ -1154,7 +1487,7 @@ export function CanvasViewport({
                   <div className="ab-row" style={{ gap: 4 }} onPointerDown={(e) => e.stopPropagation()}>
                     <button
                       onClick={() =>
-                        setUnlockedDesmos((prev) => ({ ...prev, [dObj.id]: !prev[dObj.id] }))
+                        setUnlockedDesmos((prev) => ({ ...prev, [dObj.id]: !isUnlocked }))
                       }
                       title={iframeInteractive ? 'Lock Desmos to draw ink over it' : 'Unlock Desmos interaction'}
                       className="ab-btn ab-btn--secondary ab-btn--sm"
@@ -1188,7 +1521,7 @@ export function CanvasViewport({
                     <div className="ab-desmos-card__paused">Desmos paused while dialog is open</div>
                   )}
                   <iframe
-                    src={dObj.embedUrl}
+                    src={interactiveSrc}
                     title={dObj.title}
                     style={{
                       pointerEvents: iframeInteractive ? 'auto' : 'none',

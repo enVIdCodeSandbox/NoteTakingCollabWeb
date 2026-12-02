@@ -17,6 +17,8 @@ import {
   ZoomIn,
   ZoomOut,
   RotateCcw,
+  Keyboard,
+  Edit3,
 } from 'lucide-react';
 import type {
   CanvasObject,
@@ -36,9 +38,16 @@ import type {
 import { api, getStoredToken, sendUserStateBeacon, setStoredToken, type UserNotebookViewState } from '../lib/api';
 import { CollabClient, type CollabOp } from '../lib/collab';
 import { renderPdfFileToImages } from '../lib/pdf';
-import { getPageNumberAtWorldY, getPageStride, PAGE_OFFSET_Y } from '../lib/renderer';
+import { clampRectToPagedBounds, getPageNumberAtWorldY, getPageStride, PAGE_OFFSET_Y } from '../lib/renderer';
 import { interpretHumanMath } from '../lib/mathInterpreter';
 import { detectSketchSource } from '../lib/sketchImporter';
+import {
+  formatShortcutHint,
+  getDefaultKeybinds,
+  matchKeybind,
+  mergeKeybinds,
+  type KeybindMap,
+} from '../lib/keybinds';
 import {
   clusterLatestInkGroup,
   getStrokesBounds,
@@ -52,6 +61,8 @@ import { CanvasViewport } from './CanvasViewport';
 import { MathEditorModal } from './MathEditorModal';
 import { InkToMathModal, type InkRecognitionApiResult } from './InkToMathModal';
 import { SketchImportModal } from './SketchImportModal';
+import { KeybindsModal } from './KeybindsModal';
+import { DocumentModal } from './DocumentModal';
 import { SimulationPickerModal } from './SimulationPickerModal';
 import { SimulationBuilderModal } from './SimulationBuilderModal';
 import { GraphModal } from './GraphModal';
@@ -106,6 +117,17 @@ export default function AxiomBoardApp() {
   const [inkResult, setInkResult] = useState<InkRecognitionApiResult | null>(null);
   const [showSketchImport, setShowSketchImport] = useState(false);
   const [sketchImportFile, setSketchImportFile] = useState<File | null>(null);
+  const [showDocModal, setShowDocModal] = useState<'create' | 'manage' | null>(null);
+  const [showKeybinds, setShowKeybinds] = useState(false);
+  const [keybinds, setKeybinds] = useState<KeybindMap>(() => {
+    if (typeof window === 'undefined') return getDefaultKeybinds();
+    try {
+      const cached = localStorage.getItem('axiomboard_keybinds');
+      return cached ? mergeKeybinds(JSON.parse(cached)) : getDefaultKeybinds();
+    } catch {
+      return getDefaultKeybinds();
+    }
+  });
   const [toast, setToast] = useState('');
 
   const collabRef = useRef<CollabClient | null>(null);
@@ -161,8 +183,26 @@ export default function AxiomBoardApp() {
   useEffect(() => {
     if (user) {
       refreshNotebooks().catch(console.error);
+      api
+        .getKeybinds()
+        .then((res) => {
+          if (res.keybinds) {
+            const merged = mergeKeybinds(res.keybinds);
+            setKeybinds(merged);
+            localStorage.setItem('axiomboard_keybinds', JSON.stringify(merged));
+          }
+        })
+        .catch(() => {});
     }
   }, [user, refreshNotebooks]);
+
+  const handleUpdateKeybinds = useCallback((next: KeybindMap) => {
+    setKeybinds(next);
+    if (typeof window !== 'undefined') {
+      localStorage.setItem('axiomboard_keybinds', JSON.stringify(next));
+    }
+    api.updateKeybinds(next).catch(() => {});
+  }, []);
 
   const applySavedViewForNotebook = useCallback((nbId: string, loadedDoc: NotebookDocument) => {
     if (restoredNbRef.current === nbId) return;
@@ -424,41 +464,109 @@ export default function AxiomBoardApp() {
       ) {
         return;
       }
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
-        e.preventDefault();
-        if (e.shiftKey) handleRedo();
-        else handleUndo();
-      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') {
-        e.preventDefault();
-        handleRedo();
-      } else if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === 'l') {
-        const modalOpen =
-          showMathModal ||
-          showInkModal ||
-          showSketchImport ||
-          showSimPicker ||
-          showSimBuilder ||
-          showGraphModal ||
-          showExport ||
-          showShare ||
-          showStorage;
-        if (user && !modalOpen && role !== 'viewer' && role !== 'commenter') {
-          e.preventDefault();
-          setEditingMathObj(null);
-          setShowMathModal(true);
-        }
+
+      const modalOpen =
+        showMathModal ||
+        showInkModal ||
+        showSketchImport ||
+        showDocModal !== null ||
+        showKeybinds ||
+        showSimPicker ||
+        showSimBuilder ||
+        showGraphModal ||
+        showExport ||
+        showShare ||
+        showStorage;
+      if (!user || modalOpen) return;
+
+      const actionId = matchKeybind(e, keybinds);
+      if (!actionId) return;
+      e.preventDefault();
+
+      if (actionId.startsWith('tool.')) {
+        setTool(actionId.slice(5) as ToolType);
+        return;
+      }
+
+      const isEditor = role !== 'viewer' && role !== 'commenter';
+      switch (actionId) {
+        case 'action.undo':
+          if (isEditor) handleUndo();
+          break;
+        case 'action.redo':
+          if (isEditor) handleRedo();
+          break;
+        case 'action.openMath':
+          if (isEditor) {
+            setEditingMathObj(null);
+            setShowMathModal(true);
+          }
+          break;
+        case 'action.inkToMath':
+          if (isEditor) handleConvertStrokesToMath(selectedStrokeIds);
+          break;
+        case 'action.openGraph':
+          if (isEditor) {
+            setEditingGraphObj(null);
+            setShowGraphModal(true);
+          }
+          break;
+        case 'action.openSim':
+          if (isEditor) setShowSimPicker(true);
+          break;
+        case 'action.importSketch':
+          if (isEditor) {
+            setSketchImportFile(null);
+            setShowSketchImport(true);
+          }
+          break;
+        case 'action.uploadMedia':
+          if (isEditor) fileInputRef.current?.click();
+          break;
+        case 'action.openExport':
+          setShowExport(true);
+          break;
+        case 'action.openShare':
+          setShowShare(true);
+          break;
+        case 'action.toggleLayers':
+          setShowLayers((v) => !v);
+          break;
+        case 'action.openKeybinds':
+          setShowKeybinds(true);
+          break;
+        case 'action.zoomIn':
+          setViewport((v) => ({ ...v, zoom: Math.min(4, v.zoom * 1.15) }));
+          break;
+        case 'action.zoomOut':
+          setViewport((v) => ({ ...v, zoom: Math.max(0.2, v.zoom * 0.85) }));
+          break;
+        case 'action.zoomReset':
+          setViewport({ x: 100, y: 80, zoom: 1 });
+          break;
+        case 'action.brushLarger':
+          setSize((s) => Math.min(36, s + 2));
+          break;
+        case 'action.brushSmaller':
+          setSize((s) => Math.max(1, s - 2));
+          break;
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [
+    keybinds,
     handleUndo,
     handleRedo,
+    handleConvertStrokesToMath,
+    selectedStrokeIds,
     user,
     role,
     showMathModal,
     showInkModal,
     showSketchImport,
+    showDocModal,
+    showKeybinds,
     showSimPicker,
     showSimBuilder,
     showGraphModal,
@@ -559,16 +667,27 @@ export default function AxiomBoardApp() {
         });
 
         if (uploaded.category === 'image') {
+          const nat = await new Promise<{ w: number; h: number }>((resolve) => {
+            const probe = new Image();
+            probe.onload = () => resolve({ w: probe.naturalWidth || 480, h: probe.naturalHeight || 340 });
+            probe.onerror = () => resolve({ w: 480, h: 340 });
+            probe.src = dataUrl;
+          });
+          const fit = Math.min(1, 520 / Math.max(1, nat.w), 400 / Math.max(1, nat.h));
+          const rawW = Math.max(100, Math.round(nat.w * fit));
+          const rawH = Math.max(80, Math.round(nat.h * fit));
+          const placed = clampRectToPagedBounds(doc, cx, cy, rawW, rawH);
+          const scaleAdj = placed.width / Math.max(1, rawW);
           mutateDoc({
             kind: 'upsert-object',
             object: {
               id: `img-${Date.now().toString(36)}`,
               layerId: activeLayerId,
               type: 'image',
-              x: cx,
-              y: cy,
-              width: 480,
-              height: 340,
+              x: placed.x,
+              y: placed.y,
+              width: placed.width,
+              height: Math.round(rawH * scaleAdj),
               src: uploaded.url,
               originalFilename: uploaded.savedFilename,
               storagePath: uploaded.storagePath,
@@ -638,13 +757,6 @@ export default function AxiomBoardApp() {
     return () => window.removeEventListener('paste', onPaste);
   }, [ingestFile]);
 
-  const handleCreateNotebook = async () => {
-    const title = window.prompt('New Notebook Title:', 'Quantum Mechanics Lecture');
-    if (!title) return;
-    const res = await api.createNotebook(title);
-    await refreshNotebooks(res.notebook.id);
-  };
-
   const handleLogout = async () => {
     const payload = buildViewStatePayload();
     if (payload) {
@@ -672,6 +784,8 @@ export default function AxiomBoardApp() {
     showMathModal ||
     showInkModal ||
     showSketchImport ||
+    showDocModal !== null ||
+    showKeybinds ||
     showSimPicker ||
     showSimBuilder ||
     showGraphModal ||
@@ -683,6 +797,7 @@ export default function AxiomBoardApp() {
     const baseX = (window.innerWidth / 2 - viewport.x) / viewport.zoom - w / 2;
     const baseY = (window.innerHeight / 2 - viewport.y) / viewport.zoom - h / 2;
     if (!doc) return { x: baseX, y: baseY };
+    const clampPos = (cx: number, cy: number) => clampRectToPagedBounds(doc, cx, cy, w, h);
     const offsets = [
       [0, 0],
       [w * 0.6, -h * 0.35],
@@ -695,8 +810,9 @@ export default function AxiomBoardApp() {
       [-w * 1.15, 0],
     ];
     for (const [ox, oy] of offsets) {
-      const cx = baseX + ox;
-      const cy = baseY + oy;
+      const candidate = clampPos(baseX + ox, baseY + oy);
+      const cx = candidate.x;
+      const cy = candidate.y;
       const collides = doc.objects.some((o) => {
         const nearCorner = Math.abs(o.x - cx) < 64 && Math.abs(o.y - cy) < 64;
         const ix = Math.max(0, Math.min(cx + w, o.x + o.width) - Math.max(cx, o.x));
@@ -707,7 +823,8 @@ export default function AxiomBoardApp() {
       if (!collides) return { x: cx, y: cy };
     }
     const n = doc.objects.length % 8;
-    return { x: baseX + n * 48, y: baseY + n * 48 };
+    const fallback = clampPos(baseX + n * 48, baseY + n * 48);
+    return { x: fallback.x, y: fallback.y };
   };
 
   return (
@@ -768,8 +885,16 @@ export default function AxiomBoardApp() {
             ))}
           </select>
           <button
-            onClick={handleCreateNotebook}
-            title="New Notebook"
+            onClick={() => setShowDocModal('manage')}
+            title="Rename or Manage Sheets"
+            aria-label="Rename or Manage Sheets"
+            className="ab-btn ab-btn--secondary ab-btn--icon"
+          >
+            <Edit3 size={14} />
+          </button>
+          <button
+            onClick={() => setShowDocModal('create')}
+            title="New Document / Sheet"
             aria-label="New Notebook"
             className="ab-btn ab-btn--secondary ab-btn--icon"
           >
@@ -862,6 +987,14 @@ export default function AxiomBoardApp() {
             className="ab-btn ab-btn--soft-emerald"
           >
             <Camera size={14} /> <span className="ab-hide-mobile">Camera</span>
+          </button>
+          <button
+            onClick={() => setShowKeybinds(true)}
+            title={`Keyboard Shortcuts & Keybinds${formatShortcutHint(keybinds, 'action.openKeybinds')}`}
+            aria-label="Keybinds Settings"
+            className="ab-btn ab-btn--secondary ab-btn--icon"
+          >
+            <Keyboard size={16} />
           </button>
           <button
             onClick={() => setShowStorage(true)}
@@ -993,6 +1126,8 @@ export default function AxiomBoardApp() {
               onUpsertComment={(comment) => mutateDoc({ kind: 'upsert-comment', comment }, false)}
               onDeleteComment={(id) => mutateDoc({ kind: 'delete-comment', id }, false)}
               onEnsurePageCount={(minPages) => mutateDoc({ kind: 'update-meta', pageCount: minPages }, false)}
+              onBlockedOutsidePage={() => showToast('Paged PDF mode: write inside the page border.')}
+              onToast={showToast}
               onCursorMove={(pt) => collabRef.current?.sendCursor(pt, tool)}
               onDropFiles={(files, worldPt) => {
                 Array.from(files).forEach((f) => ingestFile(f, worldPt));
@@ -1008,6 +1143,7 @@ export default function AxiomBoardApp() {
               setSize={setSize}
               opacity={opacity}
               setOpacity={setOpacity}
+              keybinds={keybinds}
               onOpenMath={() => {
                 setEditingMathObj(null);
                 setShowMathModal(true);
@@ -1213,7 +1349,7 @@ export default function AxiomBoardApp() {
             setEditingGraphObj(null);
           }}
           onInsertDesmos={(desmosData) => {
-            const pos = findNonOverlappingPos(540, 380);
+            const pos = findNonOverlappingPos(640, 420);
             mutateDoc({
               kind: 'upsert-object',
               object: {
@@ -1222,8 +1358,8 @@ export default function AxiomBoardApp() {
                 type: 'desmos',
                 x: pos.x,
                 y: pos.y,
-                width: 540,
-                height: 380,
+                width: 640,
+                height: 420,
                 ...desmosData,
               },
             });
@@ -1341,6 +1477,42 @@ export default function AxiomBoardApp() {
             mutateDocBatch(ops);
             showToast(`Imported ${strokes.length} stroke(s) & ${objects.length} item(s)!`);
           }}
+        />
+      )}
+
+      {showKeybinds && (
+        <KeybindsModal
+          keybinds={keybinds}
+          onChangeKeybinds={handleUpdateKeybinds}
+          onClose={() => setShowKeybinds(false)}
+        />
+      )}
+
+      {showDocModal && (
+        <DocumentModal
+          initialTab={showDocModal}
+          activeNotebookId={activeNbId}
+          notebooks={notebooks}
+          onSelectNotebook={(id) => setActiveNbId(id)}
+          onCreateNotebook={async (opts) => {
+            const res = await api.createNotebook(opts.title, opts);
+            await refreshNotebooks(res.notebook.id);
+            showToast(`Created "${res.notebook.title}"!`);
+          }}
+          onRenameNotebook={async (id, title) => {
+            await api.renameNotebook(id, title);
+            if (id === activeNbId) {
+              mutateDoc({ kind: 'update-meta', title }, false);
+            }
+            setNotebooks((prev) => prev.map((n) => (n.id === id ? { ...n, title } : n)));
+            showToast(`Renamed sheet to "${title}"`);
+          }}
+          onDeleteNotebook={async (id) => {
+            await api.deleteNotebook(id);
+            await refreshNotebooks(id === activeNbId ? undefined : activeNbId || undefined);
+            showToast('Deleted document.');
+          }}
+          onClose={() => setShowDocModal(null)}
         />
       )}
     </div>

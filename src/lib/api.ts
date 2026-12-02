@@ -126,11 +126,35 @@ export const api = {
       body: JSON.stringify({ storageDir }),
     }),
 
+  getKeybinds: () =>
+    request<{ keybinds: Record<string, string> | null }>('/api/settings/keybinds'),
+
+  updateKeybinds: (keybinds: Record<string, string>) =>
+    request<{ ok: boolean; keybinds: Record<string, string> }>('/api/settings/keybinds', {
+      method: 'PUT',
+      body: JSON.stringify({ keybinds }),
+    }),
+
   listNotebooks: () => request<{ notebooks: NotebookSummary[] }>('/api/notebooks'),
 
-  createNotebook: (title: string) =>
+  createNotebook: (
+    title: string,
+    options?: {
+      mode?: 'infinite' | 'paged';
+      template?: string;
+      pageSizePreset?: string;
+      pageWidthIn?: number;
+      pageHeightIn?: number;
+    }
+  ) =>
     request<{ notebook: NotebookSummary; document: NotebookDocument }>('/api/notebooks', {
       method: 'POST',
+      body: JSON.stringify({ title, ...options }),
+    }),
+
+  renameNotebook: (id: string, title: string) =>
+    request<{ ok: boolean; id: string; title: string; updatedAt: number }>(`/api/notebooks/${id}`, {
+      method: 'PATCH',
       body: JSON.stringify({ title }),
     }),
 

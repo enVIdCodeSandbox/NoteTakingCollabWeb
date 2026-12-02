@@ -99,11 +99,33 @@ db.exec(`
   );
 `);
 
-// Safe migration if upgrading an existing DB without storage_dir
+// Safe migration if upgrading an existing DB without storage_dir / keybinds_json
 try {
   db.exec('ALTER TABLE users ADD COLUMN storage_dir TEXT');
 } catch {
   // column already exists
+}
+try {
+  db.exec('ALTER TABLE users ADD COLUMN keybinds_json TEXT');
+} catch {
+  // column already exists
+}
+
+export function getUserKeybinds(userId: string): Record<string, string> | null {
+  const row = db.prepare('SELECT keybinds_json FROM users WHERE id = ?').get(userId) as
+    | { keybinds_json: string | null }
+    | undefined;
+  if (!row?.keybinds_json) return null;
+  try {
+    const parsed = JSON.parse(row.keybinds_json);
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveUserKeybinds(userId: string, keybinds: Record<string, string>) {
+  db.prepare('UPDATE users SET keybinds_json = ? WHERE id = ?').run(JSON.stringify(keybinds), userId);
 }
 
 export interface DbUser {

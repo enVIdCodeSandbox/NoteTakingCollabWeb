@@ -1,0 +1,210 @@
+'use client';
+
+import React, { useEffect, useMemo, useState } from 'react';
+import { Keyboard, RotateCcw, Search, X } from 'lucide-react';
+import {
+  getDefaultKeybinds,
+  KEYBIND_DEFS,
+  normalizeEventCombo,
+  type KeybindActionId,
+  type KeybindCategory,
+  type KeybindMap,
+} from '../lib/keybinds';
+
+interface KeybindsModalProps {
+  keybinds: KeybindMap;
+  onChangeKeybinds: (next: KeybindMap) => void;
+  onClose: () => void;
+}
+
+const CATEGORIES: ('All' | KeybindCategory)[] = [
+  'All',
+  'Drawing Tools',
+  'Shapes & Annotations',
+  'STEM & Modals',
+  'Canvas & History',
+];
+
+export function KeybindsModal({ keybinds, onChangeKeybinds, onClose }: KeybindsModalProps) {
+  const [search, setSearch] = useState('');
+  const [activeCat, setActiveCat] = useState<'All' | KeybindCategory>('All');
+  const [recordingId, setRecordingId] = useState<KeybindActionId | null>(null);
+  const [notice, setNotice] = useState('');
+
+  useEffect(() => {
+    if (!recordingId) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.key === 'Escape') {
+        setRecordingId(null);
+        return;
+      }
+      const combo = normalizeEventCombo(e);
+      if (!combo) return;
+
+      const next: KeybindMap = { ...keybinds };
+      const conflict = KEYBIND_DEFS.find(
+        (d) => d.id !== recordingId && next[d.id]?.toLowerCase() === combo.toLowerCase()
+      );
+      if (conflict) {
+        next[conflict.id] = '';
+        setNotice(`Moved "${combo}" from "${conflict.label}" to "${KEYBIND_DEFS.find((d) => d.id === recordingId)?.label}".`);
+      } else {
+        setNotice('');
+      }
+      next[recordingId] = combo;
+      onChangeKeybinds(next);
+      setRecordingId(null);
+    };
+
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [recordingId, keybinds, onChangeKeybinds]);
+
+  const filtered = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return KEYBIND_DEFS.filter((d) => {
+      if (activeCat !== 'All' && d.category !== activeCat) return false;
+      if (!q) return true;
+      const bound = (keybinds[d.id] || '').toLowerCase();
+      return d.label.toLowerCase().includes(q) || d.category.toLowerCase().includes(q) || bound.includes(q);
+    });
+  }, [search, activeCat, keybinds]);
+
+  return (
+    <div className="ab-modal-backdrop" onClick={onClose}>
+      <div className="ab-modal ab-modal--lg" onClick={(e) => e.stopPropagation()}>
+        <div className="ab-modal__header">
+          <div>
+            <div className="ab-row">
+              <Keyboard size={18} color="#38bdf8" />
+              <h2>Keyboard Shortcuts &amp; Keybinds</h2>
+            </div>
+            <p>
+              Click any shortcut pill and press a new key or combo (e.g. <code>L</code>, <code>Ctrl+K</code>,{' '}
+              <code>Shift+M</code>). Changes save automatically to your account.
+            </p>
+          </div>
+          <button onClick={onClose} className="ab-btn ab-btn--ghost ab-btn--icon">
+            <X size={16} />
+          </button>
+        </div>
+
+        <div className="ab-modal__body">
+          <div className="ab-row ab-row--between ab-row--wrap" style={{ gap: 10 }}>
+            <div className="ab-keybinds-search">
+              <Search size={14} color="#94a3b8" />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Filter functions or keys..."
+                aria-label="Filter keybinds"
+              />
+            </div>
+            <div className="ab-chip-list">
+              {CATEGORIES.map((cat) => (
+                <button
+                  key={cat}
+                  type="button"
+                  onClick={() => setActiveCat(cat)}
+                  className={`ab-chip ${activeCat === cat ? 'is-active' : ''}`}
+                >
+                  {cat}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {notice && (
+            <div className="ab-card-box" style={{ borderColor: 'rgba(56, 189, 248, 0.45)', fontSize: 12, color: '#bae6fd' }}>
+              {notice}
+            </div>
+          )}
+
+          <div className="ab-keybinds-list">
+            {filtered.map((def) => {
+              const current = keybinds[def.id] || '';
+              const isRecording = recordingId === def.id;
+              const isCustomized = current !== def.defaultCombo;
+              return (
+                <div key={def.id} className="ab-keybinds-row">
+                  <div className="ab-keybinds-row__info">
+                    <span className="ab-keybinds-row__label">{def.label}</span>
+                    <span className="ab-muted">
+                      {def.category}
+                      {isCustomized ? ` · Default: ${def.defaultCombo || 'None'}` : ''}
+                    </span>
+                  </div>
+                  <div className="ab-row" style={{ gap: 6 }}>
+                    <button
+                      type="button"
+                      aria-label={`Change keybind for ${def.label}`}
+                      onClick={() => setRecordingId(isRecording ? null : def.id)}
+                      className={`ab-keybind-pill ${isRecording ? 'is-recording' : ''} ${!current ? 'is-unbound' : ''}`}
+                    >
+                      {isRecording ? 'Press keys… (Esc)' : current || 'Unbound'}
+                    </button>
+                    {current && (
+                      <button
+                        type="button"
+                        title={`Clear shortcut for ${def.label}`}
+                        aria-label={`Clear keybind for ${def.label}`}
+                        onClick={() => {
+                          setRecordingId(null);
+                          onChangeKeybinds({ ...keybinds, [def.id]: '' });
+                        }}
+                        className="ab-btn ab-btn--ghost ab-btn--icon"
+                        style={{ width: 26, height: 26 }}
+                      >
+                        <X size={13} />
+                      </button>
+                    )}
+                    {isCustomized && (
+                      <button
+                        type="button"
+                        title={`Reset to default (${def.defaultCombo})`}
+                        aria-label={`Reset keybind for ${def.label}`}
+                        onClick={() => {
+                          setRecordingId(null);
+                          onChangeKeybinds({ ...keybinds, [def.id]: def.defaultCombo });
+                        }}
+                        className="ab-btn ab-btn--secondary ab-btn--icon"
+                        style={{ width: 26, height: 26 }}
+                      >
+                        <RotateCcw size={12} />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+            {filtered.length === 0 && (
+              <div className="ab-muted" style={{ padding: 16, textAlign: 'center' }}>
+                No matching actions found.
+              </div>
+            )}
+          </div>
+        </div>
+
+        <div className="ab-modal__footer ab-modal__footer--between">
+          <button
+            type="button"
+            onClick={() => {
+              setRecordingId(null);
+              setNotice('All keybinds reset to defaults.');
+              onChangeKeybinds(getDefaultKeybinds());
+            }}
+            className="ab-btn ab-btn--secondary"
+          >
+            <RotateCcw size={14} /> Reset All Defaults
+          </button>
+          <button type="button" onClick={onClose} className="ab-btn ab-btn--primary">
+            Done
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

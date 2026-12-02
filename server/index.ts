@@ -16,6 +16,8 @@ import {
   createDefaultNotebookContent,
   saveUserViewState,
   getUserViewState,
+  getUserKeybinds,
+  saveUserKeybinds,
   type DbUser,
 } from './db.ts';
 import {
@@ -322,6 +324,26 @@ async function bootstrap() {
   app.post('/api/user/state', authMiddleware, handleSaveUserState);
   app.put('/api/user/state', authMiddleware, handleSaveUserState);
 
+  // --- Per-User Customizable Keybinds ---
+
+  app.get('/api/settings/keybinds', authMiddleware, (req: AuthedRequest, res) => {
+    res.json({ keybinds: getUserKeybinds(req.user!.id) });
+  });
+
+  app.put('/api/settings/keybinds', authMiddleware, (req: AuthedRequest, res) => {
+    const incoming = req.body?.keybinds;
+    if (!incoming || typeof incoming !== 'object' || Array.isArray(incoming)) {
+      res.status(400).json({ error: 'keybinds object is required' });
+      return;
+    }
+    const clean: Record<string, string> = {};
+    for (const [k, v] of Object.entries(incoming)) {
+      if (typeof v === 'string') clean[k] = v.trim().slice(0, 32);
+    }
+    saveUserKeybinds(req.user!.id, clean);
+    res.json({ ok: true, keybinds: clean });
+  });
+
   // --- Configurable Filesystem Storage Settings ---
 
   app.get('/api/settings/storage', authMiddleware, (req: AuthedRequest, res) => {
@@ -423,6 +445,23 @@ async function bootstrap() {
     const now = Date.now();
     const content = createDefaultNotebookContent(id, title);
     content.objects = [];
+    if (req.body?.mode === 'paged' || req.body?.mode === 'infinite') {
+      content.mode = req.body.mode;
+    }
+    if (typeof req.body?.template === 'string') {
+      content.template = req.body.template;
+    }
+    if (typeof req.body?.pageSizePreset === 'string') {
+      content.pageSizePreset = req.body.pageSizePreset;
+    }
+    if (Number.isFinite(req.body?.pageWidthIn) && Number(req.body.pageWidthIn) >= 2) {
+      content.pageWidthIn = Number(req.body.pageWidthIn);
+      content.pageWidth = Math.round(content.pageWidthIn * 96);
+    }
+    if (Number.isFinite(req.body?.pageHeightIn) && Number(req.body.pageHeightIn) >= 2) {
+      content.pageHeightIn = Number(req.body.pageHeightIn);
+      content.pageHeight = Math.round(content.pageHeightIn * 96);
+    }
 
     db.prepare(
       'INSERT INTO notebooks (id, owner_id, title, share_code, share_role, content_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
@@ -441,6 +480,37 @@ async function bootstrap() {
       },
       document: content,
     });
+  });
+
+  app.patch('/api/notebooks/:id', authMiddleware, (req: AuthedRequest, res) => {
+    const nbId = String(req.params.id);
+    const title = String(req.body?.title || '').trim();
+    if (!title) {
+      res.status(400).json({ error: 'Document title is required' });
+      return;
+    }
+    const nb = db.prepare('SELECT owner_id, content_json FROM notebooks WHERE id = ?').get(nbId) as
+      | { owner_id: string; content_json: string }
+      | undefined;
+    if (!nb) {
+      res.status(404).json({ error: 'Notebook not found' });
+      return;
+    }
+    if (nb.owner_id !== req.user!.id) {
+      res.status(403).json({ error: 'Only the owner can rename this document' });
+      return;
+    }
+    const now = Date.now();
+    const doc = JSON.parse(nb.content_json);
+    doc.title = title;
+    doc.updatedAt = now;
+    db.prepare('UPDATE notebooks SET title = ?, content_json = ?, updated_at = ? WHERE id = ?').run(
+      title,
+      JSON.stringify(doc),
+      now,
+      nbId
+    );
+    res.json({ ok: true, id: nbId, title, updatedAt: now });
   });
 
   app.get('/api/notebooks/:id', authMiddleware, (req: AuthedRequest, res) => {
@@ -835,7 +905,7 @@ async function bootstrap() {
         dimension: dim,
         title: dim === '3d' ? 'Desmos 3D Calculator' : 'Desmos 2D Graphing Calculator',
         url: blankUrl,
-        embedUrl: `${blankUrl}?embed`,
+        embedUrl: blankUrl,
         extractedExpressions: [],
       });
       return;
@@ -863,7 +933,8 @@ async function bootstrap() {
     const dimension: '2d' | '3d' = is3d ? '3d' : '2d';
     const cleanPath = parsed.pathname.replace(/\/+$/, '') || (dimension === '3d' ? '/3d' : '/calculator');
     const canonicalUrl = `https://www.desmos.com${cleanPath}`;
-    const embedUrl = `${canonicalUrl}?embed`;
+    // Omit ?embed so the Desmos equation sidebar stays editable and collapsible (<< toggle)
+    const embedUrl = canonicalUrl;
 
     let title = dimension === '3d' ? 'Desmos 3D Graph' : 'Desmos 2D Graph';
     const extractedExpressions: string[] = [];

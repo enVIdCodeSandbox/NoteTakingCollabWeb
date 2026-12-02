@@ -26,6 +26,7 @@ import {
   FileUp,
 } from 'lucide-react';
 import type { ToolType } from '../types/canvas';
+import { formatShortcutHint, type KeybindActionId, type KeybindMap } from '../lib/keybinds';
 
 const PALETTE = [
   '#f8fafc',
@@ -49,6 +50,7 @@ interface ToolWheelProps {
   setSize: (s: number) => void;
   opacity: number;
   setOpacity: (o: number) => void;
+  keybinds: KeybindMap;
   onOpenMath: () => void;
   onInkToMath: () => void;
   onOpenSim: () => void;
@@ -66,6 +68,7 @@ export function ToolWheel({
   setSize,
   opacity,
   setOpacity,
+  keybinds,
   onOpenMath,
   onInkToMath,
   onOpenSim,
@@ -77,25 +80,27 @@ export function ToolWheel({
     typeof window !== 'undefined' ? window.innerWidth > 768 : true
   );
 
+  const hint = (id: KeybindActionId) => formatShortcutHint(keybinds, id);
+
   const inkTools: { id: ToolType; label: string; icon: React.ReactNode }[] = [
-    { id: 'fountain', label: 'Fountain Pen (Pressure)', icon: <Feather size={16} /> },
-    { id: 'pen', label: 'Technical Pen', icon: <Pen size={16} /> },
-    { id: 'pencil', label: 'Graphite Pencil', icon: <Pencil size={16} /> },
-    { id: 'highlighter', label: 'Highlighter', icon: <Highlighter size={16} /> },
-    { id: 'marker', label: 'Chisel Marker', icon: <Paintbrush size={16} /> },
-    { id: 'eraser', label: 'Stroke Eraser', icon: <Eraser size={16} /> },
-    { id: 'lasso', label: 'Lasso Select Ink / Move Objects (Convert Ink → LaTeX)', icon: <Lasso size={16} /> },
-    { id: 'hand', label: 'Pan Canvas (Space)', icon: <Hand size={16} /> },
+    { id: 'fountain', label: `Fountain Pen (Pressure)${hint('tool.fountain')}`, icon: <Feather size={16} /> },
+    { id: 'pen', label: `Technical Pen${hint('tool.pen')}`, icon: <Pen size={16} /> },
+    { id: 'pencil', label: `Graphite Pencil${hint('tool.pencil')}`, icon: <Pencil size={16} /> },
+    { id: 'highlighter', label: `Highlighter${hint('tool.highlighter')}`, icon: <Highlighter size={16} /> },
+    { id: 'marker', label: `Chisel Marker${hint('tool.marker')}`, icon: <Paintbrush size={16} /> },
+    { id: 'eraser', label: `Stroke Eraser${hint('tool.eraser')}`, icon: <Eraser size={16} /> },
+    { id: 'lasso', label: `Lasso Select Ink / Move Objects${hint('tool.lasso')}`, icon: <Lasso size={16} /> },
+    { id: 'hand', label: `Pan Canvas (Space)${hint('tool.hand')}`, icon: <Hand size={16} /> },
   ];
 
   const shapeTools: { id: ToolType; label: string; icon: React.ReactNode }[] = [
-    { id: 'line', label: 'Line', icon: <Minus size={14} /> },
-    { id: 'arrow', label: 'Vector Arrow', icon: <MoveUpRight size={14} /> },
-    { id: 'rect', label: 'Rectangle', icon: <Square size={14} /> },
-    { id: 'ellipse', label: 'Circle / Ellipse', icon: <Circle size={14} /> },
-    { id: 'axes', label: '2D Coordinate Axes', icon: <Axis3d size={14} /> },
-    { id: 'text', label: 'Text Box', icon: <Type size={14} /> },
-    { id: 'comment', label: 'Pin Comment (View/Comment/Edit)', icon: <MessageSquarePlus size={14} /> },
+    { id: 'line', label: `Line${hint('tool.line')}`, icon: <Minus size={14} /> },
+    { id: 'arrow', label: `Vector Arrow${hint('tool.arrow')}`, icon: <MoveUpRight size={14} /> },
+    { id: 'rect', label: `Rectangle${hint('tool.rect')}`, icon: <Square size={14} /> },
+    { id: 'ellipse', label: `Circle / Ellipse${hint('tool.ellipse')}`, icon: <Circle size={14} /> },
+    { id: 'axes', label: `2D Coordinate Axes${hint('tool.axes')}`, icon: <Axis3d size={14} /> },
+    { id: 'text', label: `Text Box${hint('tool.text')}`, icon: <Type size={14} /> },
+    { id: 'comment', label: `Pin Comment${hint('tool.comment')}`, icon: <MessageSquarePlus size={14} /> },
   ];
 
   return (
@@ -143,15 +148,15 @@ export function ToolWheel({
             <Palette size={16} color={color} />
           </button>
           <button
-            title="Insert LaTeX Math / Physics Equation (Shortcut: L)"
-            aria-label="Insert LaTeX Equation (L)"
+            title={`Insert LaTeX Math / Physics Equation${hint('action.openMath')}`}
+            aria-label="Insert LaTeX Equation"
             onClick={onOpenMath}
             className="ab-tool-dock__btn ab-tool-dock__btn--math"
           >
             <Sigma size={16} />
           </button>
           <button
-            title="Convert Handwritten Ink to Crisp LaTeX"
+            title={`Convert Handwritten Ink to Crisp LaTeX${hint('action.inkToMath')}`}
             aria-label="Convert Handwritten Ink to LaTeX"
             onClick={onInkToMath}
             className="ab-tool-dock__btn ab-tool-dock__btn--wand"
@@ -159,7 +164,7 @@ export function ToolWheel({
             <Wand2 size={16} />
           </button>
           <button
-            title="Graph Human Math/Physics Text or Import Desmos (2D & 3D)"
+            title={`Graph Human Math/Physics Text or Import Desmos (2D & 3D)${hint('action.openGraph')}`}
             aria-label="Graph Text or Import Desmos"
             onClick={onOpenGraph}
             className="ab-tool-dock__btn ab-tool-dock__btn--graph"
@@ -167,7 +172,7 @@ export function ToolWheel({
             <LineChart size={16} />
           </button>
           <button
-            title="Insert or Build Runnable Science Simulation"
+            title={`Insert or Build Runnable Science Simulation${hint('action.openSim')}`}
             aria-label="Insert or Build Science Simulation"
             onClick={onOpenSim}
             className="ab-tool-dock__btn ab-tool-dock__btn--sim"
@@ -175,7 +180,7 @@ export function ToolWheel({
             <Atom size={16} />
           </button>
           <button
-            title="Upload Image, Video, PDF, or File"
+            title={`Upload Image, Video, PDF, or File${hint('action.uploadMedia')}`}
             aria-label="Upload Media or File"
             onClick={onUploadFileClick}
             className="ab-tool-dock__btn ab-tool-dock__btn--media"
@@ -183,7 +188,7 @@ export function ToolWheel({
             <ImagePlus size={16} />
           </button>
           <button
-            title="Import Sketch (Freeform, Concepts, SVG, PDF, Xournal++, Image)"
+            title={`Import Sketch (Freeform, Concepts, SVG, PDF, Xournal++, Image)${hint('action.importSketch')}`}
             aria-label="Import Sketch"
             onClick={onImportSketch}
             className="ab-tool-dock__btn ab-tool-dock__btn--import"

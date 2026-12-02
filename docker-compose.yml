@@ -1,8 +1,6 @@
 services:
   axiomboard:
-    build:
-      context: .
-      dockerfile: Dockerfile
+    image: envidtech/note-taking-web:latest
     container_name: axiomboard
     ports:
       - "3000:3000"
@@ -14,6 +12,12 @@ services:
       # Where pasted images, videos, simulation models, and attachments are stored
       # with their original filenames. Mount any host folder here!
       - MEDIA_STORAGE_DIR=/data/media
+      # Optional: Vision OCR for handwritten Ink-to-LaTeX (set in ignored .env file)
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+      - OPENAI_API_KEY=${OPENAI_API_KEY:-}
+      - OLLAMA_URL=${OLLAMA_URL:-}
+      - MATHPIX_APP_ID=${MATHPIX_APP_ID:-}
+      - MATHPIX_APP_KEY=${MATHPIX_APP_KEY:-}
     volumes:
       # Persistent SQLite database
       - ./docker-data/db:/data/db
