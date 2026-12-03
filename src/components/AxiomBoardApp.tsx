@@ -19,6 +19,7 @@ import {
   RotateCcw,
   Keyboard,
   Edit3,
+  MoreVertical,
 } from 'lucide-react';
 import type {
   CanvasObject,
@@ -69,6 +70,7 @@ import { GraphModal } from './GraphModal';
 import { ExportModal } from './ExportModal';
 import { ShareModal } from './ShareModal';
 import { StorageSettingsModal } from './StorageSettingsModal';
+import { CameraCaptureModal } from './CameraCaptureModal';
 import { DEFAULT_CUSTOM_SIM_CODE } from '../simulations/custom';
 import { USER_BUILT_SIM_ID } from '../simulations/builder';
 
@@ -118,6 +120,8 @@ export default function AxiomBoardApp() {
   const [showSketchImport, setShowSketchImport] = useState(false);
   const [sketchImportFile, setSketchImportFile] = useState<File | null>(null);
   const [showDocModal, setShowDocModal] = useState<'create' | 'manage' | null>(null);
+  const [showCameraModal, setShowCameraModal] = useState(false);
+  const [showMobileMenu, setShowMobileMenu] = useState(false);
   const [showKeybinds, setShowKeybinds] = useState(false);
   const [keybinds, setKeybinds] = useState<KeybindMap>(() => {
     if (typeof window === 'undefined') return getDefaultKeybinds();
@@ -136,7 +140,6 @@ export default function AxiomBoardApp() {
   const savedViewStatesRef = useRef<Record<string, UserNotebookViewState>>({});
   const restoredNbRef = useRef<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const cameraInputRef = useRef<HTMLInputElement | null>(null);
   const pdfInputRef = useRef<HTMLInputElement | null>(null);
 
   const showToast = useCallback((msg: string) => {
@@ -791,7 +794,8 @@ export default function AxiomBoardApp() {
     showGraphModal ||
     showExport ||
     showShare ||
-    showStorage;
+    showStorage ||
+    showCameraModal;
 
   const findNonOverlappingPos = (w: number, h: number) => {
     const baseX = (window.innerWidth / 2 - viewport.x) / viewport.zoom - w / 2;
@@ -837,19 +841,6 @@ export default function AxiomBoardApp() {
         onChange={(e) => {
           if (e.target.files) {
             Array.from(e.target.files).forEach((f) => ingestFile(f));
-            e.target.value = '';
-          }
-        }}
-      />
-      <input
-        ref={cameraInputRef}
-        type="file"
-        accept="image/*,video/*"
-        capture="environment"
-        className="ab-hidden"
-        onChange={(e) => {
-          if (e.target.files?.[0]) {
-            ingestFile(e.target.files[0]);
             e.target.value = '';
           }
         }}
@@ -923,124 +914,193 @@ export default function AxiomBoardApp() {
           </button>
         </div>
 
-        <div className="ab-topbar__center ab-hide-mobile">
-          <div className="ab-topbar__pill">
-            <button
-              onClick={() => setViewport((v) => ({ ...v, zoom: Math.max(0.2, v.zoom * 0.85) }))}
-              className="ab-btn ab-btn--ghost"
-              style={{ padding: 2 }}
-            >
-              <ZoomOut size={14} />
-            </button>
-            <span className="ab-mono" style={{ width: 42, textAlign: 'center', color: '#e2e8f0' }}>
-              {Math.round(viewport.zoom * 100)}%
-            </span>
-            <button
-              onClick={() => setViewport((v) => ({ ...v, zoom: Math.min(4, v.zoom * 1.15) }))}
-              className="ab-btn ab-btn--ghost"
-              style={{ padding: 2 }}
-            >
-              <ZoomIn size={14} />
-            </button>
-            <button
-              onClick={() => setViewport({ x: 100, y: 80, zoom: 1 })}
-              title="Reset View"
-              className="ab-btn ab-btn--ghost"
-              style={{ padding: 2 }}
-            >
-              <RotateCcw size={13} />
-            </button>
+        <div className="ab-topbar__subrow">
+          <div className="ab-topbar__center">
+            <div className="ab-topbar__pill">
+              <button
+                onClick={() => setViewport((v) => ({ ...v, zoom: Math.max(0.2, v.zoom * 0.85) }))}
+                className="ab-btn ab-btn--ghost"
+                style={{ padding: 2, minHeight: 'auto' }}
+                aria-label="Zoom Out"
+              >
+                <ZoomOut size={14} />
+              </button>
+              <span className="ab-mono" style={{ width: 40, textAlign: 'center', color: '#e2e8f0' }}>
+                {Math.round(viewport.zoom * 100)}%
+              </span>
+              <button
+                onClick={() => setViewport((v) => ({ ...v, zoom: Math.min(4, v.zoom * 1.15) }))}
+                className="ab-btn ab-btn--ghost"
+                style={{ padding: 2, minHeight: 'auto' }}
+                aria-label="Zoom In"
+              >
+                <ZoomIn size={14} />
+              </button>
+              <button
+                onClick={() => setViewport({ x: 100, y: 80, zoom: 1 })}
+                title="Reset View"
+                aria-label="Reset View"
+                className="ab-btn ab-btn--ghost ab-hide-mobile"
+                style={{ padding: 2 }}
+              >
+                <RotateCcw size={13} />
+              </button>
 
-            {doc?.mode === 'paged' && (
-              <>
-                <div className="ab-topbar__divider" style={{ height: 14 }} />
-                <form
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    jumpToPage(Number(jumpPageInput));
-                  }}
-                  className="ab-topbar__page-jump"
-                >
-                  <span>Pg</span>
-                  <input
-                    value={jumpPageInput}
-                    onChange={(e) => setJumpPageInput(e.target.value)}
-                    title="Jump to any page number (infinite pages supported)"
-                  />
-                </form>
-              </>
-            )}
+              {doc?.mode === 'paged' && (
+                <>
+                  <div className="ab-topbar__divider ab-hide-mobile" style={{ height: 14 }} />
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      jumpToPage(Number(jumpPageInput));
+                    }}
+                    className="ab-topbar__page-jump ab-hide-mobile"
+                  >
+                    <span>Pg</span>
+                    <input
+                      value={jumpPageInput}
+                      onChange={(e) => setJumpPageInput(e.target.value)}
+                      title="Jump to any page number (infinite pages supported)"
+                    />
+                  </form>
+                </>
+              )}
 
-            <div className="ab-topbar__divider" style={{ height: 14 }} />
-            <span className="ab-row" style={{ gap: 5 }}>
-              {wsStatus === 'connected' ? <Wifi size={14} color="#34d399" /> : <WifiOff size={14} color="#fbbf24" />}
-              {peers.length} online
-            </span>
+              <div className="ab-topbar__divider ab-hide-mobile" style={{ height: 14 }} />
+              <span className="ab-row" style={{ gap: 5 }} title={`${peers.length} online`}>
+                {wsStatus === 'connected' ? <Wifi size={14} color="#34d399" /> : <WifiOff size={14} color="#fbbf24" />}
+                <span className="ab-hide-mobile">{peers.length} online</span>
+              </span>
+            </div>
           </div>
-        </div>
 
-        <div className="ab-topbar__right">
-          <button
-            onClick={() => cameraInputRef.current?.click()}
-            title="Take Photo / Video (Syncs Live Across Devices)"
-            aria-label="Camera Upload"
-            className="ab-btn ab-btn--soft-emerald"
-          >
-            <Camera size={14} /> <span className="ab-hide-mobile">Camera</span>
-          </button>
-          <button
-            onClick={() => setShowKeybinds(true)}
-            title={`Keyboard Shortcuts & Keybinds${formatShortcutHint(keybinds, 'action.openKeybinds')}`}
-            aria-label="Keybinds Settings"
-            className="ab-btn ab-btn--secondary ab-btn--icon"
-          >
-            <Keyboard size={16} />
-          </button>
-          <button
-            onClick={() => setShowStorage(true)}
-            title="Media & Model Storage Location"
-            aria-label="Storage Settings"
-            className="ab-btn ab-btn--secondary ab-btn--icon"
-          >
-            <FolderCog size={16} />
-          </button>
-          <button
-            onClick={() => setShowLayers((v) => !v)}
-            title="Layers & Page Setup"
-            aria-label="Layers and Page Setup"
-            className={`ab-btn ab-btn--icon ${showLayers ? 'ab-btn--primary' : 'ab-btn--secondary'}`}
-          >
-            <Layers size={16} />
-          </button>
-          <button
-            onClick={() => setShowShare(true)}
-            aria-label="Share Notebook"
-            className="ab-btn ab-btn--secondary"
-          >
-            <Share2 size={14} color="#38bdf8" /> <span className="ab-hide-mobile">Share</span>
-          </button>
-          <button
-            onClick={() => setShowExport(true)}
-            aria-label="Export Notebook"
-            className="ab-btn ab-btn--primary"
-          >
-            <Download size={14} /> <span className="ab-hide-mobile">Export</span>
-          </button>
-          <button
-            onClick={handleLogout}
-            title={`Sign out (${user.displayName})`}
-            aria-label="Sign Out"
-            className="ab-btn ab-btn--danger ab-btn--icon"
-          >
-            <LogOut size={16} />
-          </button>
+          <div className="ab-topbar__right">
+            <button
+              onClick={() => setShowCameraModal(true)}
+              title="Take Photo or Video (Live Camera / Upload)"
+              aria-label="Take Photo or Camera Upload"
+              className="ab-btn ab-btn--soft-emerald"
+            >
+              <Camera size={14} /> <span className="ab-hide-mobile">Camera</span>
+            </button>
+            <button
+              onClick={() => setShowKeybinds(true)}
+              title={`Keyboard Shortcuts & Keybinds${formatShortcutHint(keybinds, 'action.openKeybinds')}`}
+              aria-label="Keybinds Settings"
+              className="ab-btn ab-btn--secondary ab-btn--icon ab-hide-mobile"
+            >
+              <Keyboard size={16} />
+            </button>
+            <button
+              onClick={() => setShowStorage(true)}
+              title="Media & Model Storage Location"
+              aria-label="Storage Settings"
+              className="ab-btn ab-btn--secondary ab-btn--icon ab-hide-mobile"
+            >
+              <FolderCog size={16} />
+            </button>
+            <button
+              onClick={() => setShowLayers((v) => !v)}
+              title="Layers & Page Setup"
+              aria-label="Layers and Page Setup"
+              className={`ab-btn ab-btn--icon ${showLayers ? 'ab-btn--primary' : 'ab-btn--secondary'}`}
+            >
+              <Layers size={16} />
+            </button>
+            <button
+              onClick={() => setShowShare(true)}
+              aria-label="Share Notebook"
+              className="ab-btn ab-btn--secondary"
+            >
+              <Share2 size={14} color="#38bdf8" /> <span className="ab-hide-mobile">Share</span>
+            </button>
+            <button
+              onClick={() => setShowExport(true)}
+              aria-label="Export Notebook"
+              className="ab-btn ab-btn--primary"
+            >
+              <Download size={14} /> <span className="ab-hide-mobile">Export</span>
+            </button>
+            <button
+              onClick={handleLogout}
+              title={`Sign out (${user.displayName})`}
+              aria-label="Sign Out"
+              className="ab-btn ab-btn--danger ab-btn--icon ab-hide-mobile"
+            >
+              <LogOut size={16} />
+            </button>
+            <div className="ab-mobile-only" style={{ position: 'relative' }}>
+              <button
+                onClick={() => setShowMobileMenu((v) => !v)}
+                aria-label="More Actions"
+                title="More Actions"
+                className={`ab-btn ab-btn--icon ${showMobileMenu ? 'ab-btn--primary' : 'ab-btn--secondary'}`}
+              >
+                <MoreVertical size={16} />
+              </button>
+              {showMobileMenu && (
+                <div className="ab-mobile-menu">
+                  {doc?.mode === 'paged' && (
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        jumpToPage(Number(jumpPageInput));
+                        setShowMobileMenu(false);
+                      }}
+                      className="ab-row"
+                      style={{ padding: '4px 8px', gap: 6 }}
+                    >
+                      <span className="ab-muted">Go Pg</span>
+                      <input
+                        value={jumpPageInput}
+                        onChange={(e) => setJumpPageInput(e.target.value)}
+                        className="ab-input ab-mono"
+                        style={{ width: 58, padding: '4px 6px', fontSize: 13 }}
+                      />
+                    </form>
+                  )}
+                  <button
+                    onClick={() => {
+                      setShowMobileMenu(false);
+                      setShowKeybinds(true);
+                    }}
+                    className="ab-btn ab-btn--ghost"
+                    style={{ justifyContent: 'flex-start' }}
+                  >
+                    <Keyboard size={14} /> Keybinds
+                  </button>
+                  <button
+                    onClick={() => {
+                      setShowMobileMenu(false);
+                      setShowStorage(true);
+                    }}
+                    className="ab-btn ab-btn--ghost"
+                    style={{ justifyContent: 'flex-start' }}
+                  >
+                    <FolderCog size={14} /> Storage Settings
+                  </button>
+                  <button
+                    onClick={() => {
+                      setShowMobileMenu(false);
+                      handleLogout();
+                    }}
+                    className="ab-btn ab-btn--danger"
+                    style={{ justifyContent: 'flex-start' }}
+                  >
+                    <LogOut size={14} /> Sign Out
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
         </div>
       </header>
 
       <main className="ab-workspace">
         {doc && (
           <>
-            <CanvasViewport
+            <div className="ab-canvas-wrap">
+              <CanvasViewport
               doc={doc}
               viewport={viewport}
               setViewport={setViewport}
@@ -1132,60 +1192,63 @@ export default function AxiomBoardApp() {
               onDropFiles={(files, worldPt) => {
                 Array.from(files).forEach((f) => ingestFile(f, worldPt));
               }}
-            />
-
-            <ToolWheel
-              tool={tool}
-              setTool={setTool}
-              color={color}
-              setColor={setColor}
-              size={size}
-              setSize={setSize}
-              opacity={opacity}
-              setOpacity={setOpacity}
-              keybinds={keybinds}
-              onOpenMath={() => {
-                setEditingMathObj(null);
-                setShowMathModal(true);
-              }}
-              onInkToMath={() => handleConvertStrokesToMath(selectedStrokeIds)}
-              onOpenSim={() => setShowSimPicker(true)}
-              onOpenGraph={() => {
-                setEditingGraphObj(null);
-                setShowGraphModal(true);
-              }}
-              onUploadFileClick={() => fileInputRef.current?.click()}
-              onImportSketch={() => {
-                setSketchImportFile(null);
-                setShowSketchImport(true);
-              }}
-            />
-
-            {showLayers && (
-              <LayersPanel
-                layers={doc.layers}
-                activeLayerId={activeLayerId}
-                onSelectLayer={setActiveLayerId}
-                onUpdateLayers={(layers) => mutateDoc({ kind: 'update-meta', layers })}
-                template={doc.template}
-                onChangeTemplate={(template) => mutateDoc({ kind: 'update-meta', template })}
-                mode={doc.mode}
-                onChangeMode={(mode) => mutateDoc({ kind: 'update-meta', mode })}
-                pageSizePreset={doc.pageSizePreset || 'letter'}
-                pageWidthIn={doc.pageWidthIn ?? 8.5}
-                pageHeightIn={doc.pageHeightIn ?? 11}
-                infinitePages={doc.infinitePages !== false}
-                seamlessExport={doc.seamlessExport ?? false}
-                onChangePageSetup={(patch) => mutateDoc({ kind: 'update-meta', ...patch })}
-                pageCount={doc.pageCount}
-                onAddPages={(delta) => mutateDoc({ kind: 'update-meta', pageCount: doc.pageCount + delta })}
-                onImportPdfClick={() => pdfInputRef.current?.click()}
               />
-            )}
+            </div>
+
+            <div className="ab-workspace__overlays">
+              <ToolWheel
+                tool={tool}
+                setTool={setTool}
+                color={color}
+                setColor={setColor}
+                size={size}
+                setSize={setSize}
+                opacity={opacity}
+                setOpacity={setOpacity}
+                keybinds={keybinds}
+                onOpenMath={() => {
+                  setEditingMathObj(null);
+                  setShowMathModal(true);
+                }}
+                onInkToMath={() => handleConvertStrokesToMath(selectedStrokeIds)}
+                onOpenSim={() => setShowSimPicker(true)}
+                onOpenGraph={() => {
+                  setEditingGraphObj(null);
+                  setShowGraphModal(true);
+                }}
+                onUploadFileClick={() => fileInputRef.current?.click()}
+                onImportSketch={() => {
+                  setSketchImportFile(null);
+                  setShowSketchImport(true);
+                }}
+              />
+
+              {showLayers && (
+                <LayersPanel
+                  layers={doc.layers}
+                  activeLayerId={activeLayerId}
+                  onSelectLayer={setActiveLayerId}
+                  onUpdateLayers={(layers) => mutateDoc({ kind: 'update-meta', layers })}
+                  template={doc.template}
+                  onChangeTemplate={(template) => mutateDoc({ kind: 'update-meta', template })}
+                  mode={doc.mode}
+                  onChangeMode={(mode) => mutateDoc({ kind: 'update-meta', mode })}
+                  pageSizePreset={doc.pageSizePreset || 'letter'}
+                  pageWidthIn={doc.pageWidthIn ?? 8.5}
+                  pageHeightIn={doc.pageHeightIn ?? 11}
+                  infinitePages={doc.infinitePages !== false}
+                  seamlessExport={doc.seamlessExport ?? false}
+                  onChangePageSetup={(patch) => mutateDoc({ kind: 'update-meta', ...patch })}
+                  pageCount={doc.pageCount}
+                  onAddPages={(delta) => mutateDoc({ kind: 'update-meta', pageCount: doc.pageCount + delta })}
+                  onImportPdfClick={() => pdfInputRef.current?.click()}
+                />
+              )}
+
+              {toast && <div className="ab-toast">{toast}</div>}
+            </div>
           </>
         )}
-
-        {toast && <div className="ab-toast">{toast}</div>}
       </main>
 
       {showMathModal && doc && (
@@ -1513,6 +1576,13 @@ export default function AxiomBoardApp() {
             showToast('Deleted document.');
           }}
           onClose={() => setShowDocModal(null)}
+        />
+      )}
+
+      {showCameraModal && (
+        <CameraCaptureModal
+          onCaptureFile={(file) => ingestFile(file)}
+          onClose={() => setShowCameraModal(false)}
         />
       )}
     </div>

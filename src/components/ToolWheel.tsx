@@ -106,95 +106,99 @@ export function ToolWheel({
   return (
     <>
       <nav className="ab-tool-dock" aria-label="Drawing and STEM Tools">
-        <div className="ab-tool-dock__group">
-          {inkTools.map((t) => (
-            <button
-              key={t.id}
-              title={t.label}
-              aria-label={t.label}
-              onClick={() => setTool(t.id)}
-              className={`ab-tool-dock__btn ${tool === t.id ? 'is-active' : ''}`}
-            >
-              {t.icon}
-            </button>
-          ))}
+        <div className="ab-tool-dock__draw-row">
+          <div className="ab-tool-dock__group">
+            {inkTools.map((t) => (
+              <button
+                key={t.id}
+                title={t.label}
+                aria-label={t.label}
+                onClick={() => setTool(t.id)}
+                className={`ab-tool-dock__btn ${tool === t.id ? 'is-active' : ''}`}
+              >
+                {t.icon}
+              </button>
+            ))}
+          </div>
+
+          <div className="ab-tool-dock__sep" />
+
+          <div className="ab-tool-dock__grid">
+            {shapeTools.map((t) => (
+              <button
+                key={t.id}
+                title={t.label}
+                aria-label={t.label}
+                onClick={() => setTool(t.id)}
+                className={`ab-tool-dock__btn ab-tool-dock__btn--sm ${tool === t.id ? 'is-active' : ''}`}
+              >
+                {t.icon}
+              </button>
+            ))}
+          </div>
         </div>
 
-        <div className="ab-tool-dock__sep" />
+        <div className="ab-tool-dock__stem-row">
+          <div className="ab-tool-dock__sep ab-hide-mobile" />
 
-        <div className="ab-tool-dock__grid">
-          {shapeTools.map((t) => (
+          <div className="ab-tool-dock__group">
             <button
-              key={t.id}
-              title={t.label}
-              aria-label={t.label}
-              onClick={() => setTool(t.id)}
-              className={`ab-tool-dock__btn ab-tool-dock__btn--sm ${tool === t.id ? 'is-active' : ''}`}
+              title="Toggle Color & Brush Size"
+              aria-label="Toggle Color and Brush Size"
+              onClick={() => setPaletteOpen((v) => !v)}
+              className={`ab-tool-dock__btn ab-mobile-only ${paletteOpen ? 'is-active' : ''}`}
             >
-              {t.icon}
+              <Palette size={16} color={color} />
             </button>
-          ))}
-        </div>
-
-        <div className="ab-tool-dock__sep" />
-
-        <div className="ab-tool-dock__group">
-          <button
-            title="Toggle Color & Brush Size"
-            aria-label="Toggle Color and Brush Size"
-            onClick={() => setPaletteOpen((v) => !v)}
-            className={`ab-tool-dock__btn ab-mobile-only ${paletteOpen ? 'is-active' : ''}`}
-          >
-            <Palette size={16} color={color} />
-          </button>
-          <button
-            title={`Insert LaTeX Math / Physics Equation${hint('action.openMath')}`}
-            aria-label="Insert LaTeX Equation"
-            onClick={onOpenMath}
-            className="ab-tool-dock__btn ab-tool-dock__btn--math"
-          >
-            <Sigma size={16} />
-          </button>
-          <button
-            title={`Convert Handwritten Ink to Crisp LaTeX${hint('action.inkToMath')}`}
-            aria-label="Convert Handwritten Ink to LaTeX"
-            onClick={onInkToMath}
-            className="ab-tool-dock__btn ab-tool-dock__btn--wand"
-          >
-            <Wand2 size={16} />
-          </button>
-          <button
-            title={`Graph Human Math/Physics Text or Import Desmos (2D & 3D)${hint('action.openGraph')}`}
-            aria-label="Graph Text or Import Desmos"
-            onClick={onOpenGraph}
-            className="ab-tool-dock__btn ab-tool-dock__btn--graph"
-          >
-            <LineChart size={16} />
-          </button>
-          <button
-            title={`Insert or Build Runnable Science Simulation${hint('action.openSim')}`}
-            aria-label="Insert or Build Science Simulation"
-            onClick={onOpenSim}
-            className="ab-tool-dock__btn ab-tool-dock__btn--sim"
-          >
-            <Atom size={16} />
-          </button>
-          <button
-            title={`Upload Image, Video, PDF, or File${hint('action.uploadMedia')}`}
-            aria-label="Upload Media or File"
-            onClick={onUploadFileClick}
-            className="ab-tool-dock__btn ab-tool-dock__btn--media"
-          >
-            <ImagePlus size={16} />
-          </button>
-          <button
-            title={`Import Sketch (Freeform, Concepts, SVG, PDF, Xournal++, Image)${hint('action.importSketch')}`}
-            aria-label="Import Sketch"
-            onClick={onImportSketch}
-            className="ab-tool-dock__btn ab-tool-dock__btn--import"
-          >
-            <FileUp size={16} />
-          </button>
+            <button
+              title={`Insert LaTeX Math / Physics Equation${hint('action.openMath')}`}
+              aria-label="Insert LaTeX Equation"
+              onClick={onOpenMath}
+              className="ab-tool-dock__btn ab-tool-dock__btn--math"
+            >
+              <Sigma size={16} />
+            </button>
+            <button
+              title={`Convert Handwritten Ink to Crisp LaTeX${hint('action.inkToMath')}`}
+              aria-label="Convert Handwritten Ink to LaTeX"
+              onClick={onInkToMath}
+              className="ab-tool-dock__btn ab-tool-dock__btn--wand"
+            >
+              <Wand2 size={16} />
+            </button>
+            <button
+              title={`Graph Human Math/Physics Text or Import Desmos (2D & 3D)${hint('action.openGraph')}`}
+              aria-label="Graph Text or Import Desmos"
+              onClick={onOpenGraph}
+              className="ab-tool-dock__btn ab-tool-dock__btn--graph"
+            >
+              <LineChart size={16} />
+            </button>
+            <button
+              title={`Insert or Build Runnable Science Simulation${hint('action.openSim')}`}
+              aria-label="Insert or Build Science Simulation"
+              onClick={onOpenSim}
+              className="ab-tool-dock__btn ab-tool-dock__btn--sim"
+            >
+              <Atom size={16} />
+            </button>
+            <button
+              title={`Upload Image, Video, PDF, or File${hint('action.uploadMedia')}`}
+              aria-label="Upload Media or File"
+              onClick={onUploadFileClick}
+              className="ab-tool-dock__btn ab-tool-dock__btn--media"
+            >
+              <ImagePlus size={16} />
+            </button>
+            <button
+              title={`Import Sketch (Freeform, Concepts, SVG, PDF, Xournal++, Image)${hint('action.importSketch')}`}
+              aria-label="Import Sketch"
+              onClick={onImportSketch}
+              className="ab-tool-dock__btn ab-tool-dock__btn--import"
+            >
+              <FileUp size={16} />
+            </button>
+          </div>
         </div>
       </nav>
 

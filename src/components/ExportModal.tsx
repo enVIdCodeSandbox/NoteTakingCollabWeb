@@ -135,7 +135,7 @@ export function ExportModal({ doc, liveSimStates, onClose }: ExportModalProps) {
                   </div>
                 </div>
 
-                <div className="ab-row" style={{ borderTop: '1px solid rgba(148,163,184,0.16)', paddingTop: 10 }}>
+                <div className="ab-row ab-row--wrap" style={{ borderTop: '1px solid rgba(148,163,184,0.16)', paddingTop: 10 }}>
                   <span className="ab-muted" style={{ whiteSpace: 'nowrap' }}>PDF Page Size:</span>
                   <select
                     value={pagePreset}
@@ -148,7 +148,7 @@ export function ExportModal({ doc, liveSimStates, onClose }: ExportModalProps) {
                       }
                     }}
                     className="ab-select"
-                    style={{ flex: 1, padding: '5px 8px', fontSize: 12 }}
+                    style={{ flex: '1 1 170px', minWidth: 165, padding: '5px 8px', fontSize: 12 }}
                   >
                     {Object.entries(STANDARD_PAGE_SIZES).map(([k, v]) => (
                       <option key={k} value={k}>
