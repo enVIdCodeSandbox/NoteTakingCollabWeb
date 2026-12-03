@@ -1144,6 +1144,12 @@ button {
   align-items: center;
   justify-content: center;
   padding: 18px;
+
+  &.is-capturing-hide {
+    opacity: 0 !important;
+    pointer-events: none !important;
+    transition: none !important;
+  }
 }
 
 .ab-modal {

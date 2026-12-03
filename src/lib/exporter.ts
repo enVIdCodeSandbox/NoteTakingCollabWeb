@@ -55,7 +55,8 @@ async function compositeDocumentToCanvas(
   includeBg: boolean,
   simStates: Map<string, any>,
   imageCache: Map<string, HTMLImageElement | null>,
-  graphTimeSec = 0
+  graphTimeSec = 0,
+  ephemeralDesmosSnapshots?: Record<string, string>
 ) {
   const bounds = getDocumentBounds(doc);
   const worldW = Math.max(400, bounds.maxX - bounds.minX);
@@ -149,7 +150,13 @@ async function compositeDocumentToCanvas(
       } else if (obj.type === 'graph') {
         renderGraphObjectToCtx(ctx, obj, graphTimeSec);
       } else if (obj.type === 'desmos') {
-        await renderDesmosObjectToCtx(ctx, obj, imageCache, graphTimeSec);
+        await renderDesmosObjectToCtx(
+          ctx,
+          obj,
+          imageCache,
+          graphTimeSec,
+          ephemeralDesmosSnapshots?.[obj.id]
+        );
       }
       ctx.restore();
     }
@@ -241,7 +248,8 @@ async function renderDesmosObjectToCtx(
   ctx: CanvasRenderingContext2D,
   obj: DesmosObject,
   imageCache: Map<string, HTMLImageElement | null>,
-  timeSec: number
+  timeSec: number,
+  ephemeralSnapshot?: string
 ) {
   const headerH = 28;
   ctx.fillStyle = '#ffffff';
@@ -265,8 +273,8 @@ async function renderDesmosObjectToCtx(
   const bodyW = Math.max(60, obj.width);
   const bodyH = Math.max(60, obj.height - headerH);
 
-  // Priority 1: Use captured live snapshot or fetched Desmos thumbnail (same-origin proxied)
-  const snapshotSrc = obj.snapshotDataUrl || obj.thumbUrl;
+  // Priority 1: Use manual snap (one-time) or auto-captured live snapshot or Desmos thumbnail
+  const snapshotSrc = obj.snapshotDataUrl || ephemeralSnapshot || obj.thumbUrl;
   if (snapshotSrc) {
     let img = imageCache.get(snapshotSrc);
     if (img === undefined) {
@@ -446,6 +454,7 @@ export async function exportStaticDocument(
     pageWidthIn?: number;
     pageHeightIn?: number;
     liveSimStates?: Map<string, any>;
+    ephemeralDesmosSnapshots?: Record<string, string>;
   } = {}
 ) {
   const scale = options.scale ?? 2;
@@ -552,7 +561,16 @@ ${texts}
   const canvas = document.createElement('canvas');
   const simStates = new Map<string, any>(options.liveSimStates || []);
   const imgCache = new Map<string, HTMLImageElement | null>();
-  await compositeDocumentToCanvas(exportDoc, canvas, scale, includeBg, simStates, imgCache);
+  await compositeDocumentToCanvas(
+    exportDoc,
+    canvas,
+    scale,
+    includeBg,
+    simStates,
+    imgCache,
+    0,
+    options.ephemeralDesmosSnapshots
+  );
 
   if (format === 'pdf') {
     if (seamless) {

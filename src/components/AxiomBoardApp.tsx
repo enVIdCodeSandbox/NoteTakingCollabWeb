@@ -71,6 +71,7 @@ import { ExportModal } from './ExportModal';
 import { ShareModal } from './ShareModal';
 import { StorageSettingsModal } from './StorageSettingsModal';
 import { CameraCaptureModal } from './CameraCaptureModal';
+import { captureMultipleDesmosCards } from '../lib/captureDesmos';
 import { DEFAULT_CUSTOM_SIM_CODE } from '../simulations/custom';
 import { USER_BUILT_SIM_ID } from '../simulations/builder';
 
@@ -121,6 +122,7 @@ export default function AxiomBoardApp() {
   const [sketchImportFile, setSketchImportFile] = useState<File | null>(null);
   const [showDocModal, setShowDocModal] = useState<'create' | 'manage' | null>(null);
   const [showCameraModal, setShowCameraModal] = useState(false);
+  const [capturingDesmosForExport, setCapturingDesmosForExport] = useState(false);
   const [showMobileMenu, setShowMobileMenu] = useState(false);
   const [showKeybinds, setShowKeybinds] = useState(false);
   const [keybinds, setKeybinds] = useState<KeybindMap>(() => {
@@ -792,10 +794,54 @@ export default function AxiomBoardApp() {
     showSimPicker ||
     showSimBuilder ||
     showGraphModal ||
-    showExport ||
+    (showExport && !capturingDesmosForExport) ||
     showShare ||
     showStorage ||
     showCameraModal;
+
+  const prepareAutoDesmosSnapshots = async (missingIds: string[]): Promise<Record<string, string>> => {
+    if (!doc || missingIds.length === 0) return {};
+    const origVp = viewport;
+    setCapturingDesmosForExport(true);
+    try {
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+      await new Promise((r) => setTimeout(r, 120));
+      return await captureMultipleDesmosCards(missingIds, {
+        panToCard: async (cardId) => {
+          const target = doc.objects.find((o) => o.id === cardId);
+          if (!target) return;
+          const z = origVp.zoom;
+          setViewport({
+            zoom: z,
+            x: Math.round(window.innerWidth * 0.5 - (target.x + target.width * 0.5) * z),
+            y: Math.round(window.innerHeight * 0.52 - (target.y + target.height * 0.5) * z),
+          });
+          await new Promise((r) => setTimeout(r, 80));
+        },
+        restoreViewport: async () => {
+          setViewport(origVp);
+        },
+      });
+    } finally {
+      setViewport(origVp);
+      setCapturingDesmosForExport(false);
+    }
+  };
+
+  const consumeManualDesmosSnapshots = (manualIds: string[]) => {
+    if (!doc || manualIds.length === 0) return;
+    const ops: CollabOp[] = [];
+    for (const id of manualIds) {
+      const obj = doc.objects.find((o) => o.id === id);
+      if (obj && obj.type === 'desmos' && obj.snapshotDataUrl) {
+        const { snapshotDataUrl: _consumed, ...rest } = obj;
+        ops.push({ kind: 'upsert-object', object: rest });
+      }
+    }
+    if (ops.length > 0) {
+      mutateDocBatch(ops);
+    }
+  };
 
   const findNonOverlappingPos = (w: number, h: number) => {
     const baseX = (window.innerWidth / 2 - viewport.x) / viewport.zoom - w / 2;
@@ -1433,7 +1479,14 @@ export default function AxiomBoardApp() {
       )}
 
       {showExport && doc && (
-        <ExportModal doc={doc} liveSimStates={liveSimStates} onClose={() => setShowExport(false)} />
+        <ExportModal
+          doc={doc}
+          liveSimStates={liveSimStates}
+          capturing={capturingDesmosForExport}
+          onPrepareAutoSnapshots={prepareAutoDesmosSnapshots}
+          onConsumeManualSnapshots={consumeManualDesmosSnapshots}
+          onClose={() => setShowExport(false)}
+        />
       )}
 
       {showShare && activeNbId && (

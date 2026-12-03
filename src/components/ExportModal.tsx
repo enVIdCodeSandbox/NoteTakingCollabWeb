@@ -17,10 +17,20 @@ import {
 interface ExportModalProps {
   doc: NotebookDocument;
   liveSimStates: React.MutableRefObject<Map<string, any>>;
+  capturing?: boolean;
+  onPrepareAutoSnapshots?: (missingIds: string[]) => Promise<Record<string, string>>;
+  onConsumeManualSnapshots?: (manualIds: string[]) => void;
   onClose: () => void;
 }
 
-export function ExportModal({ doc, liveSimStates, onClose }: ExportModalProps) {
+export function ExportModal({
+  doc,
+  liveSimStates,
+  capturing = false,
+  onPrepareAutoSnapshots,
+  onConsumeManualSnapshots,
+  onClose,
+}: ExportModalProps) {
   const [tab, setTab] = useState<'paused' | 'video'>('paused');
   const [scale, setScale] = useState(2);
   const [includeBg, setIncludeBg] = useState(true);
@@ -37,11 +47,22 @@ export function ExportModal({ doc, liveSimStates, onClose }: ExportModalProps) {
 
   const simCount = doc.objects.filter((o) => o.type === 'simulation').length;
   const desmosObjs = doc.objects.filter((o): o is DesmosObject => o.type === 'desmos');
-  const desmosReadyCount = desmosObjs.filter((d) => Boolean(d.snapshotDataUrl || d.thumbUrl)).length;
+  const manualSnapIds = desmosObjs.filter((d) => Boolean(d.snapshotDataUrl)).map((d) => d.id);
+  const autoSnapIds = desmosObjs.filter((d) => !d.snapshotDataUrl).map((d) => d.id);
 
   const handleStaticExport = async (fmt: StaticExportFormat) => {
     setBusy(true);
     try {
+      const isVisualExport = fmt === 'pdf' || fmt === 'png' || fmt === 'jpeg' || fmt === 'webp';
+      let ephemeralDesmosSnapshots: Record<string, string> | undefined;
+      if (isVisualExport && autoSnapIds.length > 0 && onPrepareAutoSnapshots) {
+        try {
+          ephemeralDesmosSnapshots = await onPrepareAutoSnapshots(autoSnapIds);
+        } catch {
+          // If tab capture is cancelled or unsupported, export continues with fallback rendering
+        }
+      }
+
       await exportStaticDocument(doc, fmt, {
         scale,
         includeBg,
@@ -49,7 +70,12 @@ export function ExportModal({ doc, liveSimStates, onClose }: ExportModalProps) {
         pageWidthIn: pageWIn,
         pageHeightIn: pageHIn,
         liveSimStates: liveSimStates.current,
+        ephemeralDesmosSnapshots,
       });
+
+      if (isVisualExport && manualSnapIds.length > 0 && onConsumeManualSnapshots) {
+        onConsumeManualSnapshots(manualSnapIds);
+      }
     } finally {
       setBusy(false);
     }
@@ -83,7 +109,7 @@ export function ExportModal({ doc, liveSimStates, onClose }: ExportModalProps) {
   ];
 
   return (
-    <div className="ab-modal-backdrop">
+    <div className={capturing ? 'ab-modal-backdrop is-capturing-hide' : 'ab-modal-backdrop'}>
       <div className="ab-modal">
         <div className="ab-modal__header">
           <div>
@@ -192,13 +218,12 @@ export function ExportModal({ doc, liveSimStates, onClose }: ExportModalProps) {
                     <div className="ab-row" style={{ gap: 6 }}>
                       <Camera size={14} color="#34d399" />
                       <span>
-                        <strong>Desmos Views Included:</strong> {desmosReadyCount}/{desmosObjs.length} with
-                        image/snapshot (others render clean vector Desmos sidebar + graph).
+                        <strong>Desmos Views ({desmosObjs.length}):</strong>{' '}
+                        {manualSnapIds.length > 0
+                          ? `${manualSnapIds.length} manual Snap queued (one-time use); ${autoSnapIds.length} will auto-snap live on export.`
+                          : 'Auto-snaps all live Desmos graphs right when you export.'}
                       </span>
                     </div>
-                    <span className="ab-muted" style={{ fontSize: 11 }}>
-                      Tip: click <strong>Snap</strong> on a Desmos card header to capture custom equations before exporting.
-                    </span>
                   </div>
                 </div>
               )}
