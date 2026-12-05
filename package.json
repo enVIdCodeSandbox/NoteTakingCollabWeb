@@ -17,7 +17,7 @@
     "lucide-react": "^0.511.0",
     "mathlive": "^0.111.4",
     "next": "latest",
-    "pdfjs-dist": "^5.2.133",
+    "pdfjs-dist": "^6.5.438",
     "qrcode": "^1.5.4",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
