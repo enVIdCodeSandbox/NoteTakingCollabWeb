@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Camera, Check, ImagePlus, RefreshCw, RotateCcw, Smartphone, X } from 'lucide-react';
+import { Camera, Check, Crosshair, ImagePlus, RefreshCw, RotateCcw, Smartphone, X } from 'lucide-react';
 
 interface CameraCaptureModalProps {
   onCaptureFile: (file: File) => void;
@@ -19,6 +19,9 @@ export function CameraCaptureModal({ onCaptureFile, onClose }: CameraCaptureModa
   const [camError, setCamError] = useState('');
   const [capturedUrl, setCapturedUrl] = useState<string | null>(null);
   const [capturedFile, setCapturedFile] = useState<File | null>(null);
+  const [focusReticle, setFocusReticle] = useState<{ xPct: number; yPct: number; key: number } | null>(null);
+  const [focusDistRange, setFocusDistRange] = useState<{ min: number; max: number; step: number; val: number } | null>(null);
+  const [focusLabel, setFocusLabel] = useState<'Auto' | 'Focusing...' | 'Manual'>('Auto');
 
   const stopStream = useCallback(() => {
     if (streamRef.current) {
@@ -50,13 +53,48 @@ export function CameraCaptureModal({ onCaptureFile, onClose }: CameraCaptureModa
         let stream: MediaStream;
         try {
           stream = await navigator.mediaDevices.getUserMedia({
-            video: { facingMode: { ideal: facing }, width: { ideal: 1920 }, height: { ideal: 1080 } },
+            video: {
+              facingMode: { ideal: facing },
+              width: { ideal: 1920 },
+              height: { ideal: 1080 },
+              advanced: [{ focusMode: 'continuous' } as MediaTrackConstraintSet],
+            },
             audio: false,
           });
         } catch {
-          stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+          try {
+            stream = await navigator.mediaDevices.getUserMedia({
+              video: { facingMode: { ideal: facing }, width: { ideal: 1920 }, height: { ideal: 1080 } },
+              audio: false,
+            });
+          } catch {
+            stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+          }
         }
         streamRef.current = stream;
+        const track = stream.getVideoTracks()[0];
+        if (track && typeof track.getCapabilities === 'function') {
+          try {
+            const caps = track.getCapabilities() as MediaTrackCapabilities & {
+              focusDistance?: { min?: number; max?: number; step?: number };
+              focusMode?: string[];
+            };
+            if (caps?.focusDistance && typeof caps.focusDistance.min === 'number' && typeof caps.focusDistance.max === 'number') {
+              const cur = (track.getSettings() as MediaTrackSettings & { focusDistance?: number }).focusDistance;
+              setFocusDistRange({
+                min: caps.focusDistance.min,
+                max: caps.focusDistance.max,
+                step: caps.focusDistance.step || 0.05,
+                val: typeof cur === 'number' ? cur : (caps.focusDistance.min + caps.focusDistance.max) * 0.5,
+              });
+            } else {
+              setFocusDistRange(null);
+            }
+          } catch {
+            setFocusDistRange(null);
+          }
+        }
+        setFocusLabel('Auto');
         if (videoRef.current) {
           videoRef.current.srcObject = stream;
           await videoRef.current.play().catch(() => {});
@@ -103,6 +141,50 @@ export function CameraCaptureModal({ onCaptureFile, onClose }: CameraCaptureModa
       'image/jpeg',
       0.92
     );
+  };
+
+  const applyTapFocus = async (normX: number, normY: number) => {
+    const xPct = Math.max(6, Math.min(94, normX * 100));
+    const yPct = Math.max(8, Math.min(92, normY * 100));
+    setFocusReticle({ xPct, yPct, key: Date.now() });
+    setFocusLabel('Focusing...');
+    const track = streamRef.current?.getVideoTracks()?.[0];
+    if (track && typeof track.applyConstraints === 'function') {
+      try {
+        await track.applyConstraints({
+          advanced: [{ pointsOfInterest: [{ x: normX, y: normY }], focusMode: 'single-shot' } as any],
+        });
+      } catch {
+        try {
+          await track.applyConstraints({
+            advanced: [{ focusMode: 'continuous' } as any],
+          });
+        } catch {
+          // Device/browser ignores focus constraints cleanly
+        }
+      }
+    }
+    setTimeout(() => {
+      setFocusLabel((cur) => (cur === 'Focusing...' ? 'Auto' : cur));
+    }, 900);
+    setTimeout(() => {
+      setFocusReticle((r) => (r && Date.now() - r.key >= 1100 ? null : r));
+    }, 1250);
+  };
+
+  const handleManualFocusChange = async (val: number) => {
+    setFocusDistRange((prev) => (prev ? { ...prev, val } : prev));
+    setFocusLabel('Manual');
+    const track = streamRef.current?.getVideoTracks()?.[0];
+    if (track && typeof track.applyConstraints === 'function') {
+      try {
+        await track.applyConstraints({
+          advanced: [{ focusMode: 'manual', focusDistance: val } as any],
+        });
+      } catch {
+        // Fallback silently
+      }
+    }
   };
 
   const handleRetake = () => {
@@ -176,7 +258,16 @@ export function CameraCaptureModal({ onCaptureFile, onClose }: CameraCaptureModa
             }}
           />
 
-          <div className="ab-camera-stage">
+          <div
+            className="ab-camera-stage"
+            onClick={(e) => {
+              if (capturedUrl || camState !== 'live') return;
+              const rect = e.currentTarget.getBoundingClientRect();
+              const nx = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
+              const ny = Math.max(0, Math.min(1, (e.clientY - rect.top) / Math.max(1, rect.height)));
+              applyTapFocus(nx, ny);
+            }}
+          >
             {capturedUrl ? (
               <img src={capturedUrl} alt="Captured photo preview" className="ab-camera-stage__media" />
             ) : camState === 'error' ? (
@@ -202,12 +293,51 @@ export function CameraCaptureModal({ onCaptureFile, onClose }: CameraCaptureModa
                   muted
                   className="ab-camera-stage__media"
                 />
+                {focusReticle && (
+                  <div
+                    key={focusReticle.key}
+                    className="ab-camera-focus-ring"
+                    style={{ left: `${focusReticle.xPct}%`, top: `${focusReticle.yPct}%` }}
+                  />
+                )}
+                {camState === 'live' && (
+                  <div className="ab-camera-stage__hint">
+                    Tap preview to focus ({focusLabel})
+                  </div>
+                )}
                 {camState === 'starting' && (
                   <div className="ab-camera-stage__overlay">Starting camera preview...</div>
                 )}
               </>
             )}
           </div>
+
+          {!capturedUrl && camState === 'live' && (
+            <div className="ab-row ab-row--between ab-row--wrap" style={{ gap: 8 }}>
+              <button
+                type="button"
+                onClick={() => applyTapFocus(0.5, 0.5)}
+                className="ab-btn ab-btn--secondary ab-btn--sm"
+                title="Trigger Camera Autofocus at Center"
+              >
+                <Crosshair size={13} /> Focus ({focusLabel})
+              </button>
+              {focusDistRange && (
+                <label className="ab-row" style={{ flex: 1, minWidth: 160, gap: 8, fontSize: 11.5 }}>
+                  <span className="ab-muted" style={{ whiteSpace: 'nowrap' }}>Manual Focus</span>
+                  <input
+                    type="range"
+                    min={focusDistRange.min}
+                    max={focusDistRange.max}
+                    step={focusDistRange.step}
+                    value={focusDistRange.val}
+                    onChange={(e) => handleManualFocusChange(Number(e.target.value))}
+                    style={{ flex: 1, accentColor: '#34d399' }}
+                  />
+                </label>
+              )}
+            </div>
+          )}
 
           <div className="ab-row ab-row--between ab-row--wrap" style={{ gap: 8 }}>
             {!capturedUrl ? (

@@ -1,3 +1,5 @@
+import type { StylusButtonAction, StylusButtonMap } from '../types/canvas';
+
 export type KeybindCategory =
   | 'Drawing Tools'
   | 'Shapes & Annotations'
@@ -11,6 +13,7 @@ export type KeybindActionId =
   | 'tool.highlighter'
   | 'tool.marker'
   | 'tool.eraser'
+  | 'tool.laser'
   | 'tool.lasso'
   | 'tool.hand'
   | 'tool.line'
@@ -23,6 +26,8 @@ export type KeybindActionId =
   | 'action.openMath'
   | 'action.inkToMath'
   | 'action.openGraph'
+  | 'action.insertDesmos2d'
+  | 'action.insertDesmos3d'
   | 'action.openSim'
   | 'action.importSketch'
   | 'action.uploadMedia'
@@ -52,7 +57,8 @@ export const KEYBIND_DEFS: KeybindDef[] = [
   { id: 'tool.pencil', label: 'Graphite Pencil', category: 'Drawing Tools', defaultCombo: 'N' },
   { id: 'tool.highlighter', label: 'Highlighter', category: 'Drawing Tools', defaultCombo: 'K' },
   { id: 'tool.marker', label: 'Chisel Marker', category: 'Drawing Tools', defaultCombo: 'B' },
-  { id: 'tool.eraser', label: 'Stroke Eraser', category: 'Drawing Tools', defaultCombo: 'E' },
+  { id: 'tool.eraser', label: 'Eraser (Partial / Stroke)', category: 'Drawing Tools', defaultCombo: 'E' },
+  { id: 'tool.laser', label: 'Laser Pointer', category: 'Drawing Tools', defaultCombo: 'Q' },
   { id: 'tool.lasso', label: 'Lasso Select Ink / Move', category: 'Drawing Tools', defaultCombo: 'V' },
   { id: 'tool.hand', label: 'Hand / Pan Canvas', category: 'Drawing Tools', defaultCombo: 'H' },
 
@@ -66,9 +72,11 @@ export const KEYBIND_DEFS: KeybindDef[] = [
   { id: 'tool.comment', label: 'Pin Comment', category: 'Shapes & Annotations', defaultCombo: 'C' },
 
   // STEM & Modals
-  { id: 'action.openMath', label: 'Open LaTeX Equation Editor', category: 'STEM & Modals', defaultCombo: 'L' },
+  { id: 'action.openMath', label: 'Insert Equation Box (Desmos-Style)', category: 'STEM & Modals', defaultCombo: 'L' },
   { id: 'action.inkToMath', label: 'Convert Handwritten Ink to LaTeX', category: 'STEM & Modals', defaultCombo: 'M' },
   { id: 'action.openGraph', label: 'Graph Text / Import Desmos', category: 'STEM & Modals', defaultCombo: 'G' },
+  { id: 'action.insertDesmos2d', label: 'Quick Insert Desmos 2D', category: 'STEM & Modals', defaultCombo: 'Alt+2' },
+  { id: 'action.insertDesmos3d', label: 'Quick Insert Desmos 3D', category: 'STEM & Modals', defaultCombo: 'Alt+3' },
   { id: 'action.openSim', label: 'Insert / Build Science Simulation', category: 'STEM & Modals', defaultCombo: 'S' },
   { id: 'action.importSketch', label: 'Import Sketch (Freeform / Concepts / SVG)', category: 'STEM & Modals', defaultCombo: 'I' },
   { id: 'action.uploadMedia', label: 'Upload Image, Video, PDF, or File', category: 'STEM & Modals', defaultCombo: 'U' },
@@ -153,4 +161,30 @@ export function matchKeybind(e: KeyboardEvent, map: KeybindMap): KeybindActionId
 export function formatShortcutHint(map: KeybindMap, id: KeybindActionId): string {
   const val = map[id];
   return val ? ` (${val})` : '';
+}
+
+export const STYLUS_ACTION_OPTIONS: { value: StylusButtonAction; label: string }[] = [
+  { value: 'eraser', label: 'Eraser (Temporary)' },
+  { value: 'hand', label: 'Pan / Move Canvas (Temporary)' },
+  { value: 'lasso', label: 'Lasso Select (Temporary)' },
+  { value: 'laser', label: 'Laser Pointer (Temporary)' },
+  { value: 'none', label: 'Disabled' },
+];
+
+export function getDefaultStylusBindings(): StylusButtonMap {
+  return {
+    barrel1: 'eraser',
+    barrel2: 'hand',
+    eraserEnd: 'eraser',
+  };
+}
+
+export function mergeStylusBindings(raw?: Record<string, unknown> | null): StylusButtonMap {
+  const base = getDefaultStylusBindings();
+  if (!raw || typeof raw !== 'object') return base;
+  const valid = new Set<StylusButtonAction>(['none', 'eraser', 'hand', 'lasso', 'laser']);
+  if (valid.has(raw.barrel1 as StylusButtonAction)) base.barrel1 = raw.barrel1 as StylusButtonAction;
+  if (valid.has(raw.barrel2 as StylusButtonAction)) base.barrel2 = raw.barrel2 as StylusButtonAction;
+  if (valid.has(raw.eraserEnd as StylusButtonAction)) base.eraserEnd = raw.eraserEnd as StylusButtonAction;
+  return base;
 }

@@ -7,11 +7,13 @@ import type {
   CanvasObject,
   CollaboratorPresence,
   DesmosObject,
+  EraserMode,
   GraphObject,
   MathObject,
   NotebookDocument,
   SimulationObject,
   Stroke,
+  StylusButtonMap,
   TextObject,
   ToolType,
   Viewport,
@@ -36,6 +38,7 @@ import {
   formatDesmosInput,
   renderLatexToHtml,
 } from '../lib/latex';
+import { eraseStrokesPartial } from '../lib/eraser';
 import { interpretHumanMath } from '../lib/mathInterpreter';
 import { captureSingleDesmosCard } from '../lib/captureDesmos';
 import { SimulationCard } from './SimulationCard';
@@ -46,6 +49,10 @@ interface CanvasViewportProps {
   viewport: Viewport;
   setViewport: React.Dispatch<React.SetStateAction<Viewport>>;
   tool: ToolType;
+  eraserMode?: EraserMode;
+  stylusBindings?: StylusButtonMap;
+  onEffectiveToolChange?: (effectiveTool: ToolType) => void;
+  autoFocusMathTrigger?: { id: string; nonce: number } | null;
   color: string;
   size: number;
   opacity: number;
@@ -60,6 +67,7 @@ interface CanvasViewportProps {
   onCommitStroke: (stroke: Stroke) => void;
   onLiveStroke: (stroke: Stroke | null) => void;
   onEraseStrokes: (ids: string[]) => void;
+  onReplaceStrokesPartial?: (deletedIds: string[], addedStrokes: Stroke[]) => void;
   selectedStrokeIds: string[];
   onSelectStrokeIds: (ids: string[]) => void;
   onMoveStrokes: (ids: string[], dx: number, dy: number) => void;
@@ -111,6 +119,10 @@ export function CanvasViewport({
   viewport,
   setViewport,
   tool,
+  eraserMode = 'partial',
+  stylusBindings,
+  onEffectiveToolChange,
+  autoFocusMathTrigger,
   color,
   size,
   opacity,
@@ -125,6 +137,7 @@ export function CanvasViewport({
   onCommitStroke,
   onLiveStroke,
   onEraseStrokes,
+  onReplaceStrokesPartial,
   selectedStrokeIds,
   onSelectStrokeIds,
   onMoveStrokes,
@@ -146,19 +159,28 @@ export function CanvasViewport({
 }: CanvasViewportProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const laserCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const cursorRingRef = useRef<HTMLDivElement | null>(null);
   const [dims, setDims] = useState({ w: 1200, h: 800 });
   const [selectedObjId, setSelectedObjId] = useState<string | null>(null);
   const [editingTextId, setEditingTextId] = useState<string | null>(null);
   const [editingMathId, setEditingMathId] = useState<string | null>(null);
   const [showInlineSymPad, setShowInlineSymPad] = useState(false);
-  const inlineMathInputRef = useRef<HTMLInputElement | null>(null);
+  const inlineMathInputRef = useRef<HTMLTextAreaElement | null>(null);
   const [openCommentId, setOpenCommentId] = useState<string | null>(null);
   const [replyDraft, setReplyDraft] = useState('');
   const [spaceDown, setSpaceDown] = useState(false);
   const [unlockedDesmos, setUnlockedDesmos] = useState<Record<string, boolean>>({});
   const [activeDragId, setActiveDragId] = useState<string | null>(null);
+  const [stylusOverrideTool, setStylusOverrideTool] = useState<ToolType | null>(null);
 
   const activeStrokeRef = useRef<Stroke | null>(null);
+  const prevEraseWorldPtRef = useRef<{ x: number; y: number } | null>(null);
+  const laserTrailRef = useRef<{ x: number; y: number; t: number }[]>([]);
+  const lastLaserSampleRef = useRef<{ x: number; y: number; t: number } | null>(null);
+  const lastLaserMovingAtRef = useRef<number>(0);
+  const laserOpacityRef = useRef<number>(0);
+  const laserRafRef = useRef<number | null>(null);
   const lassoPathRef = useRef<{ x: number; y: number }[] | null>(null);
   const draggingStrokesRef = useRef<{
     ids: string[];
@@ -190,6 +212,180 @@ export function CanvasViewport({
     });
     ro.observe(el);
     return () => ro.disconnect();
+  }, []);
+
+  const effectiveTool: ToolType = stylusOverrideTool ?? tool;
+
+  useEffect(() => {
+    onEffectiveToolChange?.(effectiveTool);
+  }, [effectiveTool, onEffectiveToolChange]);
+
+  useEffect(() => {
+    if (!autoFocusMathTrigger) return;
+    setSelectedObjId(autoFocusMathTrigger.id);
+    setEditingMathId(autoFocusMathTrigger.id);
+    setShowInlineSymPad(false);
+    requestAnimationFrame(() => {
+      inlineMathInputRef.current?.focus();
+    });
+  }, [autoFocusMathTrigger]);
+
+  const resolveStylusOverride = (buttons: number, pointerType: string): ToolType | null => {
+    const map = stylusBindings || { barrel1: 'eraser', barrel2: 'hand', eraserEnd: 'eraser' };
+    if ((buttons & 32) !== 0 && map.eraserEnd !== 'none') return map.eraserEnd;
+    if ((buttons & 2) !== 0 && (pointerType === 'pen' || pointerType === 'mouse') && map.barrel1 !== 'none') {
+      return map.barrel1;
+    }
+    if ((buttons & 4) !== 0 && map.barrel2 !== 'none') return map.barrel2;
+    return null;
+  };
+
+  const syncStylusButtonState = (e: React.PointerEvent<HTMLDivElement>) => {
+    const next = resolveStylusOverride(e.buttons, e.pointerType);
+    if (next !== stylusOverrideTool) {
+      if (activeStrokeRef.current && next !== null) {
+        const finished = activeStrokeRef.current;
+        activeStrokeRef.current = null;
+        onLiveStroke(null);
+        if (finished.points.length >= 2) onCommitStroke(finished);
+      }
+      if (panningRef.current && next !== 'hand') {
+        panningRef.current = null;
+      }
+      setStylusOverrideTool(next);
+    }
+    return next ?? tool;
+  };
+
+  const updateCursorRing = (clientX: number, clientY: number, curTool: ToolType, visible: boolean) => {
+    const ring = cursorRingRef.current;
+    const stage = containerRef.current;
+    if (!ring || !stage) return;
+    const isBrush =
+      curTool === 'pen' ||
+      curTool === 'fountain' ||
+      curTool === 'pencil' ||
+      curTool === 'highlighter' ||
+      curTool === 'marker';
+    const isEraser = curTool === 'eraser';
+    const isLaser = curTool === 'laser';
+    if (!visible || (!isBrush && !isEraser && !isLaser) || anyModalOpen) {
+      ring.style.display = 'none';
+      return;
+    }
+    const rect = stage.getBoundingClientRect();
+    const x = clientX - rect.left;
+    const y = clientY - rect.top;
+    let diam = Math.max(4, size * viewport.zoom);
+    if (isEraser) {
+      diam = Math.max(12, size * 1.6) * 2;
+      ring.dataset.kind = 'eraser';
+      ring.style.borderColor = '#fb7185';
+      ring.style.backgroundColor = 'rgba(244, 63, 94, 0.1)';
+    } else if (isLaser) {
+      diam = 12;
+      ring.dataset.kind = 'laser';
+      ring.style.borderColor = '#fb7185';
+      ring.style.backgroundColor = 'rgba(244, 63, 94, 0.35)';
+    } else {
+      ring.dataset.kind = 'brush';
+      ring.style.borderColor = color;
+      ring.style.backgroundColor = 'transparent';
+    }
+    ring.style.display = 'block';
+    ring.style.left = `${x}px`;
+    ring.style.top = `${y}px`;
+    ring.style.width = `${diam}px`;
+    ring.style.height = `${diam}px`;
+  };
+
+  const ensureLaserLoop = () => {
+    if (laserRafRef.current !== null) return;
+    const tick = () => {
+      const lc = laserCanvasRef.current;
+      if (!lc) {
+        laserRafRef.current = null;
+        return;
+      }
+      const dpr = window.devicePixelRatio || 1;
+      const targetW = Math.round(dims.w * dpr);
+      const targetH = Math.round(dims.h * dpr);
+      if (lc.width !== targetW || lc.height !== targetH) {
+        lc.width = targetW;
+        lc.height = targetH;
+      }
+      const lctx = lc.getContext('2d');
+      if (!lctx) {
+        laserRafRef.current = null;
+        return;
+      }
+      lctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      lctx.clearRect(0, 0, dims.w, dims.h);
+
+      const now = performance.now();
+      const idleMs = now - lastLaserMovingAtRef.current;
+      if (idleMs > 110) {
+        laserOpacityRef.current = Math.max(0, 1 - (idleMs - 110) / 360);
+      }
+
+      const maxAgeMs = 420;
+      laserTrailRef.current = laserTrailRef.current.filter((pt) => now - pt.t <= maxAgeMs);
+      const pts = laserTrailRef.current;
+      const masterAlpha = laserOpacityRef.current;
+
+      if (pts.length > 0 && masterAlpha > 0.01) {
+        lctx.save();
+        lctx.lineCap = 'round';
+        lctx.lineJoin = 'round';
+        for (let i = 1; i < pts.length; i++) {
+          const p0 = pts[i - 1];
+          const p1 = pts[i];
+          const ageFrac = 1 - Math.min(1, (now - p1.t) / maxAgeMs);
+          const alpha = ageFrac * masterAlpha;
+          if (alpha <= 0.01) continue;
+
+          // Outer glow
+          lctx.strokeStyle = `rgba(244, 63, 94, ${(alpha * 0.45).toFixed(3)})`;
+          lctx.lineWidth = 4 + ageFrac * 8;
+          lctx.beginPath();
+          lctx.moveTo(p0.x, p0.y);
+          lctx.lineTo(p1.x, p1.y);
+          lctx.stroke();
+
+          // Bright white-hot core
+          lctx.strokeStyle = `rgba(255, 255, 255, ${(alpha * 0.92).toFixed(3)})`;
+          lctx.lineWidth = 1.5 + ageFrac * 3;
+          lctx.beginPath();
+          lctx.moveTo(p0.x, p0.y);
+          lctx.lineTo(p1.x, p1.y);
+          lctx.stroke();
+        }
+
+        const head = pts[pts.length - 1];
+        const grad = lctx.createRadialGradient(head.x, head.y, 1, head.x, head.y, 14);
+        grad.addColorStop(0, `rgba(255, 255, 255, ${masterAlpha.toFixed(3)})`);
+        grad.addColorStop(0.35, `rgba(251, 113, 133, ${(masterAlpha * 0.9).toFixed(3)})`);
+        grad.addColorStop(1, 'rgba(244, 63, 94, 0)');
+        lctx.fillStyle = grad;
+        lctx.beginPath();
+        lctx.arc(head.x, head.y, 14, 0, Math.PI * 2);
+        lctx.fill();
+        lctx.restore();
+      }
+
+      if (masterAlpha > 0.01 || pts.length > 0) {
+        laserRafRef.current = requestAnimationFrame(tick);
+      } else {
+        laserRafRef.current = null;
+      }
+    };
+    laserRafRef.current = requestAnimationFrame(tick);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (laserRafRef.current !== null) cancelAnimationFrame(laserRafRef.current);
+    };
   }, []);
 
   const copyImageToClipboard = async (src: string, name?: string) => {
@@ -519,8 +715,38 @@ export function CanvasViewport({
     ctx.restore();
   };
 
-  const eraseAt = (pt: { x: number; y: number }) => {
+  const eraseAt = (pt: { x: number; y: number }, prevPt?: { x: number; y: number } | null) => {
     const radius = Math.max(12, size * 1.6) / viewport.zoom;
+    const sampleCenters: { x: number; y: number }[] = [];
+    if (prevPt) {
+      const dist = Math.hypot(pt.x - prevPt.x, pt.y - prevPt.y);
+      const steps = Math.max(1, Math.min(16, Math.ceil(dist / Math.max(4, radius * 0.4))));
+      for (let i = 1; i <= steps; i++) {
+        const t = i / steps;
+        sampleCenters.push({
+          x: prevPt.x + (pt.x - prevPt.x) * t,
+          y: prevPt.y + (pt.y - prevPt.y) * t,
+        });
+      }
+    } else {
+      sampleCenters.push(pt);
+    }
+
+    if (eraserMode === 'partial' && onReplaceStrokesPartial) {
+      const activeLayerObj = doc.layers.find((l) => l.id === activeLayerId);
+      if (activeLayerObj?.locked || activeLayerObj?.visible === false) return;
+      const { deletedIds, addedStrokes } = eraseStrokesPartial(
+        doc.strokes,
+        activeLayerId,
+        sampleCenters,
+        radius
+      );
+      if (deletedIds.length > 0) {
+        onReplaceStrokesPartial(deletedIds, addedStrokes);
+      }
+      return;
+    }
+
     const r2 = radius * radius;
     const hitIds: string[] = [];
     for (const s of doc.strokes) {
@@ -535,14 +761,19 @@ export function CanvasViewport({
       ) {
         continue;
       }
-      for (const p of s.points) {
-        const dx = p.x - pt.x;
-        const dy = p.y - pt.y;
-        if (dx * dx + dy * dy <= r2) {
-          hitIds.push(s.id);
-          break;
+      let hit = false;
+      for (const center of sampleCenters) {
+        for (const p of s.points) {
+          const dx = p.x - center.x;
+          const dy = p.y - center.y;
+          if (dx * dx + dy * dy <= r2) {
+            hit = true;
+            break;
+          }
         }
+        if (hit) break;
       }
+      if (hit) hitIds.push(s.id);
     }
     if (hitIds.length > 0) {
       onEraseStrokes(hitIds);
@@ -560,6 +791,8 @@ export function CanvasViewport({
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    const activeTool = syncStylusButtonState(e);
+    updateCursorRing(e.clientX, e.clientY, activeTool, true);
 
     // Multi-touch pinch-to-zoom & two-finger pan for mobile/tablet
     if (activePointersRef.current.size === 2) {
@@ -579,7 +812,7 @@ export function CanvasViewport({
       return;
     }
 
-    if (e.button === 1 || tool === 'hand' || spaceDown) {
+    if (e.button === 1 || activeTool === 'hand' || spaceDown) {
       panningRef.current = {
         startX: e.clientX,
         startY: e.clientY,
@@ -600,7 +833,22 @@ export function CanvasViewport({
     const rawWorldPt = screenToWorld(e.clientX, e.clientY);
     const worldPt = clampPointToPagedBounds(doc, rawWorldPt);
 
-    if (tool === 'comment') {
+    if (activeTool === 'laser') {
+      const stageRect = containerRef.current?.getBoundingClientRect();
+      if (stageRect) {
+        const now = performance.now();
+        const sx = e.clientX - stageRect.left;
+        const sy = e.clientY - stageRect.top;
+        lastLaserSampleRef.current = { x: sx, y: sy, t: now };
+        lastLaserMovingAtRef.current = now;
+        laserOpacityRef.current = 1;
+        laserTrailRef.current.push({ x: sx, y: sy, t: now });
+        ensureLaserLoop();
+      }
+      return;
+    }
+
+    if (activeTool === 'comment') {
       if (canComment) onAddCommentAt(worldPt);
       return;
     }
@@ -610,13 +858,13 @@ export function CanvasViewport({
     if (activeLayer?.locked) return;
 
     if (doc.mode === 'paged' && !isPointInsidePagedArea(doc, rawWorldPt)) {
-      if (tool === 'text' || INK_TOOLS.has(tool)) {
+      if (activeTool === 'text' || INK_TOOLS.has(activeTool)) {
         onBlockedOutsidePage?.();
         return;
       }
     }
 
-    if (tool === 'text') {
+    if (activeTool === 'text') {
       const clampedRect = clampRectToPagedBounds(doc, worldPt.x, worldPt.y, 260, 70);
       const newText: TextObject = {
         id: `txt-${Date.now().toString(36)}`,
@@ -637,13 +885,14 @@ export function CanvasViewport({
       return;
     }
 
-    if (tool === 'eraser') {
+    if (activeTool === 'eraser') {
       e.currentTarget.setPointerCapture(e.pointerId);
-      eraseAt(worldPt);
+      prevEraseWorldPtRef.current = worldPt;
+      eraseAt(worldPt, null);
       return;
     }
 
-    if (tool === 'lasso') {
+    if (activeTool === 'lasso') {
       e.currentTarget.setPointerCapture(e.pointerId);
       if (
         selectionBBox &&
@@ -667,13 +916,13 @@ export function CanvasViewport({
       return;
     }
 
-    if (INK_TOOLS.has(tool)) {
+    if (INK_TOOLS.has(activeTool)) {
       e.currentTarget.setPointerCapture(e.pointerId);
       const pressure = e.pointerType === 'pen' ? e.pressure || 0.5 : 0.7;
       const stroke: Stroke = {
         id: `st-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
         layerId: activeLayerId,
-        tool: tool as Stroke['tool'],
+        tool: activeTool as Stroke['tool'],
         color,
         size,
         opacity,
@@ -686,6 +935,9 @@ export function CanvasViewport({
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const activeTool = syncStylusButtonState(e);
+    updateCursorRing(e.clientX, e.clientY, activeTool, true);
+
     if (activePointersRef.current.has(e.pointerId)) {
       activePointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
     }
@@ -729,8 +981,31 @@ export function CanvasViewport({
       return;
     }
 
-    if (tool === 'eraser' && e.buttons === 1 && !readOnly) {
-      eraseAt(worldPt);
+    // Real-time smooth laser pointer driven by physical cursor speed (fades cleanly when stationary)
+    if (activeTool === 'laser') {
+      const stageRect = containerRef.current?.getBoundingClientRect();
+      if (stageRect) {
+        const now = performance.now();
+        const sx = e.clientX - stageRect.left;
+        const sy = e.clientY - stageRect.top;
+        const prev = lastLaserSampleRef.current;
+        const dtSec = prev ? Math.max(0.004, (now - prev.t) / 1000) : 0.016;
+        const distPx = prev ? Math.hypot(sx - prev.x, sy - prev.y) : 10;
+        const speedPxPerSec = distPx / dtSec;
+        if (speedPxPerSec >= 18 && distPx >= 1.5) {
+          lastLaserMovingAtRef.current = now;
+          laserOpacityRef.current = 1;
+          laserTrailRef.current.push({ x: sx, y: sy, t: now });
+          ensureLaserLoop();
+        }
+        lastLaserSampleRef.current = { x: sx, y: sy, t: now };
+      }
+      return;
+    }
+
+    if (activeTool === 'eraser' && (e.buttons & (1 | 2 | 32)) !== 0 && !readOnly) {
+      eraseAt(worldPt, prevEraseWorldPtRef.current);
+      prevEraseWorldPtRef.current = worldPt;
       return;
     }
 
@@ -768,6 +1043,8 @@ export function CanvasViewport({
   };
 
   const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    prevEraseWorldPtRef.current = null;
+    syncStylusButtonState(e);
     activePointersRef.current.delete(e.pointerId);
     if (activePointersRef.current.size < 2) {
       pinchRef.current = null;
@@ -968,16 +1245,16 @@ export function CanvasViewport({
   };
 
   const layerMap = new Map(doc.layers.map((l) => [l.id, l]));
-  const isDrawingMode = INK_TOOLS.has(tool) || tool === 'eraser';
+  const isDrawingMode = INK_TOOLS.has(effectiveTool) || effectiveTool === 'eraser' || effectiveTool === 'laser';
   const currentCenterWorldY = (dims.h * 0.5 - viewport.y) / viewport.zoom;
   const currentPage = doc.mode === 'paged' ? getPageNumberAtWorldY(doc, currentCenterWorldY) : null;
 
   const cursorClass =
-    tool === 'hand' || spaceDown
+    effectiveTool === 'hand' || spaceDown
       ? 'cursor-hand'
-      : tool === 'eraser'
+      : effectiveTool === 'eraser'
         ? 'cursor-erase'
-        : INK_TOOLS.has(tool)
+        : INK_TOOLS.has(effectiveTool) || effectiveTool === 'laser'
           ? 'cursor-draw'
           : '';
 
@@ -988,6 +1265,11 @@ export function CanvasViewport({
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
       onPointerCancel={handlePointerUp}
+      onPointerLeave={() => {
+        if (cursorRingRef.current) cursorRingRef.current.style.display = 'none';
+        setStylusOverrideTool(null);
+      }}
+      onContextMenu={(e) => e.preventDefault()}
       onDoubleClick={handleDoubleClickCanvas}
       onDragOver={(e) => e.preventDefault()}
       onDrop={(e) => {
@@ -999,6 +1281,13 @@ export function CanvasViewport({
       className={`ab-canvas-stage ${cursorClass}`}
     >
       <canvas ref={canvasRef} className="ab-canvas-stage__canvas" />
+      <canvas ref={laserCanvasRef} className="ab-canvas-stage__laser" />
+      <div ref={cursorRingRef} className="ab-cursor-ring" />
+      {stylusOverrideTool && (
+        <div className="ab-stylus-pill">
+          Stylus Hold: <strong>{stylusOverrideTool.toUpperCase()}</strong>
+        </div>
+      )}
 
       <div
         className="ab-canvas-stage__world"
@@ -1202,12 +1491,12 @@ export function CanvasViewport({
 
                     {isInlineEditing ? (
                       <div className="ab-inline-math-bar" onPointerDown={(e) => e.stopPropagation()}>
-                        <input
+                        <textarea
                           ref={inlineMathInputRef}
                           autoFocus
-                          type="text"
+                          rows={Math.min(6, Math.max(1, obj.latex.split('\n').length))}
                           value={obj.latex}
-                          placeholder="Type math (1/2, sqrt, theta, integral)..."
+                          placeholder="Type math lines (1/2, x^2, sqrt, theta) · Enter = next line"
                           onChange={(e) => {
                             const pos = e.currentTarget.selectionStart ?? e.target.value.length;
                             const res = formatDesmosInput(e.target.value, pos);
@@ -1217,28 +1506,31 @@ export function CanvasViewport({
                             });
                           }}
                           onKeyDown={(e) => {
-                            if (e.key === 'Enter') {
+                            if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
                               e.preventDefault();
                               onUpsertObject({ ...obj, latex: autoFormatLatex(obj.latex) });
                               setEditingMathId(null);
                               setShowInlineSymPad(false);
+                            } else if (e.key === 'Enter') {
+                              e.preventDefault();
+                              const pos = e.currentTarget.selectionStart ?? obj.latex.length;
+                              const before = autoFormatLatex(obj.latex.slice(0, pos));
+                              const after = obj.latex.slice(pos);
+                              const nextVal = before + '\n' + after;
+                              const nextPos = before.length + 1;
+                              onUpsertObject({ ...obj, latex: nextVal });
+                              requestAnimationFrame(() => {
+                                inlineMathInputRef.current?.setSelectionRange(nextPos, nextPos);
+                              });
                             } else if (e.key === 'Escape') {
                               e.preventDefault();
+                              onUpsertObject({ ...obj, latex: autoFormatLatex(obj.latex) });
                               setEditingMathId(null);
                               setShowInlineSymPad(false);
                             }
                           }}
-                          className="ab-inline-math-bar__input"
+                          className="ab-inline-math-bar__input ab-inline-math-bar__textarea"
                         />
-                        <button
-                          type="button"
-                          onClick={() => setShowInlineSymPad((v) => !v)}
-                          title="Insert special symbols"
-                          className={`ab-btn ab-btn--icon ${showInlineSymPad ? 'ab-btn--primary' : 'ab-btn--secondary'}`}
-                          style={{ width: 26, height: 26 }}
-                        >
-                          <Keyboard size={13} />
-                        </button>
                         <button
                           type="button"
                           onClick={() => {
@@ -1246,11 +1538,20 @@ export function CanvasViewport({
                             setEditingMathId(null);
                             setShowInlineSymPad(false);
                           }}
-                          title="Done (Enter)"
+                          title="Done (Ctrl+Enter or click canvas)"
                           className="ab-btn ab-btn--primary ab-btn--icon"
-                          style={{ width: 26, height: 26 }}
+                          style={{ width: 26, height: 26, borderRadius: '50%' }}
                         >
                           <Check size={13} />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setShowInlineSymPad((v) => !v)}
+                          title="Insert Special Symbols"
+                          aria-label="Insert Special Symbols"
+                          className={`ab-math-symbol-circle-btn ${showInlineSymPad ? 'is-active' : ''}`}
+                        >
+                          <Keyboard size={13} />
                         </button>
 
                         {showInlineSymPad && (
@@ -1275,7 +1576,7 @@ export function CanvasViewport({
                                   });
                                 }}
                                 className="ab-symbol-pad__btn"
-                                title={sym.latex}
+                                title={sym.label}
                               >
                                 <span dangerouslySetInnerHTML={{ __html: renderLatexToHtml(sym.latex, false).html }} />
                               </button>

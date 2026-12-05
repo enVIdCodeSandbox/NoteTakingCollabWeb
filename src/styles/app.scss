@@ -459,6 +459,16 @@ button {
     pointer-events: none;
   }
 
+  &__laser {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    display: block;
+    pointer-events: none;
+    z-index: 7;
+  }
+
   &__world {
     position: absolute;
     inset: 0;
@@ -914,6 +924,7 @@ button {
   }
 
   &__btn {
+    position: relative;
     width: 100%;
     height: 34px;
     border-radius: $radius-md;
@@ -926,6 +937,12 @@ button {
     &:hover {
       background: $bg-surface-hover;
       color: $text-primary;
+    }
+
+    &:hover .ab-dock-tooltip,
+    &:focus-visible .ab-dock-tooltip {
+      opacity: 1;
+      transform: translateY(-50%) translateX(0);
     }
 
     &.is-active {
@@ -969,6 +986,69 @@ button {
       color: #5eead4;
       &:hover { background: rgba(20, 184, 166, 0.38); color: #ffffff; }
     }
+    &--laser {
+      color: #fda4af;
+      &.is-active {
+        background: #e11d48;
+        color: #ffffff;
+        box-shadow: 0 4px 12px rgba(225, 29, 72, 0.5);
+      }
+    }
+    &--desmos {
+      background: rgba(16, 185, 129, 0.2);
+      color: #6ee7b7;
+      &:hover { background: rgba(16, 185, 129, 0.38); color: #ffffff; }
+    }
+    &--desmos3d {
+      background: rgba(139, 92, 246, 0.22);
+      color: #c4b5fd;
+      &:hover { background: rgba(139, 92, 246, 0.4); color: #ffffff; }
+    }
+  }
+}
+
+.ab-dock-mini-tag {
+  font-family: $font-mono;
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+}
+
+.ab-dock-tooltip {
+  position: absolute;
+  left: calc(100% + 10px);
+  top: 50%;
+  transform: translateY(-50%) translateX(-4px);
+  opacity: 0;
+  pointer-events: none;
+  z-index: 90;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 9px;
+  border-radius: 8px;
+  background: rgba(9, 14, 26, 0.96);
+  border: 1px solid rgba(56, 189, 248, 0.38);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.55);
+  white-space: nowrap;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #f1f5f9;
+  transition: opacity 0.05s ease, transform 0.05s ease;
+
+  &__kbd {
+    padding: 1px 6px;
+    border-radius: 5px;
+    background: rgba(56, 189, 248, 0.16);
+    border: 1px solid rgba(56, 189, 248, 0.35);
+    color: #7dd3fc;
+    font-family: $font-mono;
+    font-size: 10.5px;
+    font-weight: 700;
+  }
+
+  @media (max-width: 768px) {
+    display: none;
   }
 }
 
@@ -2441,8 +2521,8 @@ button {
 
   &__btn {
     min-width: 34px;
-    height: 30px;
-    padding: 0 7px;
+    min-height: 32px;
+    padding: 4px 8px;
     border-radius: 6px;
     background: $bg-surface;
     border: 1px solid $border-subtle;
@@ -2551,5 +2631,104 @@ button {
     flex-direction: column;
     align-items: center;
     gap: 12px;
+  }
+
+  &__hint {
+    position: absolute;
+    left: 10px;
+    bottom: 10px;
+    padding: 3px 9px;
+    border-radius: $radius-pill;
+    background: rgba(2, 6, 23, 0.72);
+    border: 1px solid rgba(148, 163, 184, 0.25);
+    color: #cbd5e1;
+    font-size: 11px;
+    pointer-events: none;
+  }
+}
+
+.ab-camera-focus-ring {
+  position: absolute;
+  width: 56px;
+  height: 56px;
+  border-radius: 50%;
+  border: 2px solid #34d399;
+  box-shadow: 0 0 0 2px rgba(2, 6, 23, 0.55);
+  transform: translate(-50%, -50%) scale(1.25);
+  pointer-events: none;
+  animation: ab-focus-pop 0.85s ease forwards;
+}
+
+@keyframes ab-focus-pop {
+  0% {
+    transform: translate(-50%, -50%) scale(1.35);
+    opacity: 0.95;
+  }
+  40% {
+    transform: translate(-50%, -50%) scale(0.92);
+    opacity: 1;
+  }
+  100% {
+    transform: translate(-50%, -50%) scale(1);
+    opacity: 0.75;
+  }
+}
+
+.ab-cursor-ring {
+  position: absolute;
+  display: none;
+  pointer-events: none;
+  border-radius: 50%;
+  transform: translate(-50%, -50%);
+  border: 1.5px solid #38bdf8;
+  box-shadow: 0 0 0 1px rgba(15, 23, 42, 0.72);
+  z-index: 8;
+
+  &[data-kind='eraser'] {
+    border-style: dashed;
+    border-width: 1.75px;
+  }
+}
+
+.ab-stylus-pill {
+  position: fixed;
+  top: 64px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 48;
+  padding: 5px 12px;
+  border-radius: $radius-pill;
+  background: rgba(9, 14, 26, 0.94);
+  border: 1px solid rgba(56, 189, 248, 0.55);
+  color: #bae6fd;
+  font-size: 11.5px;
+  pointer-events: none;
+  box-shadow: $shadow-panel;
+}
+
+.ab-inline-math-bar__textarea {
+  resize: none;
+  line-height: 1.38;
+  min-height: 30px;
+}
+
+.ab-math-symbol-circle-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(56, 189, 248, 0.16);
+  border: 1px solid rgba(56, 189, 248, 0.45);
+  color: #7dd3fc;
+  flex-shrink: 0;
+  transition: background 0.12s ease, transform 0.12s ease;
+
+  &:hover,
+  &.is-active {
+    background: $accent-sky;
+    color: #ffffff;
+    transform: scale(1.06);
   }
 }

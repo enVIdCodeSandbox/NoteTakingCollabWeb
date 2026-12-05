@@ -383,7 +383,12 @@ export function formatDesmosInput(raw: string, cursorPos: number): { value: stri
 
 export function renderLatexToHtml(latex: string, displayMode = true): { html: string; error?: string } {
   try {
-    const html = katex.renderToString(latex || String.raw`\text{Empty}`, {
+    let source = latex || String.raw`\text{Empty}`;
+    if (source.includes('\n') && !/\\begin\{/.test(source)) {
+      const lines = source.split('\n').map((l) => l.trim() || String.raw`\text{ }`);
+      source = `\\begin{gathered} ${lines.join(' \\\\ ')} \\end{gathered}`;
+    }
+    const html = katex.renderToString(source, {
       displayMode,
       throwOnError: false,
       strict: false,

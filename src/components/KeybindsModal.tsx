@@ -4,16 +4,21 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Keyboard, RotateCcw, Search, X } from 'lucide-react';
 import {
   getDefaultKeybinds,
+  getDefaultStylusBindings,
   KEYBIND_DEFS,
   normalizeEventCombo,
+  STYLUS_ACTION_OPTIONS,
   type KeybindActionId,
   type KeybindCategory,
   type KeybindMap,
 } from '../lib/keybinds';
+import type { StylusButtonAction, StylusButtonMap } from '../types/canvas';
 
 interface KeybindsModalProps {
   keybinds: KeybindMap;
   onChangeKeybinds: (next: KeybindMap) => void;
+  stylusBindings?: StylusButtonMap;
+  onChangeStylusBindings?: (next: StylusButtonMap) => void;
   onClose: () => void;
 }
 
@@ -25,7 +30,13 @@ const CATEGORIES: ('All' | KeybindCategory)[] = [
   'Canvas & History',
 ];
 
-export function KeybindsModal({ keybinds, onChangeKeybinds, onClose }: KeybindsModalProps) {
+export function KeybindsModal({
+  keybinds,
+  onChangeKeybinds,
+  stylusBindings,
+  onChangeStylusBindings,
+  onClose,
+}: KeybindsModalProps) {
   const [search, setSearch] = useState('');
   const [activeCat, setActiveCat] = useState<'All' | KeybindCategory>('All');
   const [recordingId, setRecordingId] = useState<KeybindActionId | null>(null);
@@ -186,6 +197,46 @@ export function KeybindsModal({ keybinds, onChangeKeybinds, onClose }: KeybindsM
               </div>
             )}
           </div>
+
+          {stylusBindings && onChangeStylusBindings && (
+            <div className="ab-card-box" style={{ marginTop: 12 }}>
+              <div className="ab-row ab-row--between">
+                <strong style={{ fontSize: 13 }}>Drawing Pen / Stylus Barrel Buttons (Hold to Switch)</strong>
+                <span className="ab-muted" style={{ fontSize: 11 }}>
+                  Press &amp; hold barrel button on pen to switch modes temporarily; release to return.
+                </span>
+              </div>
+              <div className="ab-grid-3" style={{ marginTop: 8 }}>
+                {(
+                  [
+                    { key: 'barrel1', label: 'Lower Barrel (Right-Click)' },
+                    { key: 'barrel2', label: 'Upper Barrel (Middle-Click)' },
+                    { key: 'eraserEnd', label: 'Stylus Tail Eraser' },
+                  ] as const
+                ).map((item) => (
+                  <label key={item.key}>
+                    <span className="ab-label">{item.label}</span>
+                    <select
+                      value={stylusBindings[item.key]}
+                      onChange={(e) =>
+                        onChangeStylusBindings({
+                          ...stylusBindings,
+                          [item.key]: e.target.value as StylusButtonAction,
+                        })
+                      }
+                      className="ab-select"
+                    >
+                      {STYLUS_ACTION_OPTIONS.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
 
         <div className="ab-modal__footer ab-modal__footer--between">
@@ -195,6 +246,7 @@ export function KeybindsModal({ keybinds, onChangeKeybinds, onClose }: KeybindsM
               setRecordingId(null);
               setNotice('All keybinds reset to defaults.');
               onChangeKeybinds(getDefaultKeybinds());
+              onChangeStylusBindings?.(getDefaultStylusBindings());
             }}
             className="ab-btn ab-btn--secondary"
           >

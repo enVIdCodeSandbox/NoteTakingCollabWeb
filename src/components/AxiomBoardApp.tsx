@@ -25,6 +25,7 @@ import type {
   CanvasObject,
   CollaboratorPresence,
   CollaboratorRole,
+  EraserMode,
   GraphObject,
   MathObject,
   NotebookDocument,
@@ -32,6 +33,7 @@ import type {
   ShareLinkRole,
   SimulationObject,
   Stroke,
+  StylusButtonMap,
   ToolType,
   UserProfile,
   Viewport,
@@ -45,8 +47,10 @@ import { detectSketchSource } from '../lib/sketchImporter';
 import {
   formatShortcutHint,
   getDefaultKeybinds,
+  getDefaultStylusBindings,
   matchKeybind,
   mergeKeybinds,
+  mergeStylusBindings,
   type KeybindMap,
 } from '../lib/keybinds';
 import {
@@ -91,6 +95,9 @@ export default function AxiomBoardApp() {
   const [remoteLiveStrokes, setRemoteLiveStrokes] = useState<Record<string, Stroke>>({});
 
   const [tool, setTool] = useState<ToolType>('fountain');
+  const [effectiveTool, setEffectiveTool] = useState<ToolType>('fountain');
+  const [eraserMode, setEraserMode] = useState<EraserMode>('partial');
+  const [autoFocusMathTrigger, setAutoFocusMathTrigger] = useState<{ id: string; nonce: number } | null>(null);
   const [color, setColor] = useState('#38bdf8');
   const [size, setSize] = useState(4);
   const [opacity, setOpacity] = useState(1);
@@ -132,6 +139,15 @@ export default function AxiomBoardApp() {
       return cached ? mergeKeybinds(JSON.parse(cached)) : getDefaultKeybinds();
     } catch {
       return getDefaultKeybinds();
+    }
+  });
+  const [stylusBindings, setStylusBindings] = useState<StylusButtonMap>(() => {
+    if (typeof window === 'undefined') return getDefaultStylusBindings();
+    try {
+      const cached = localStorage.getItem('axiomboard_stylus');
+      return cached ? mergeStylusBindings(JSON.parse(cached)) : getDefaultStylusBindings();
+    } catch {
+      return getDefaultStylusBindings();
     }
   });
   const [toast, setToast] = useState('');
@@ -502,10 +518,7 @@ export default function AxiomBoardApp() {
           if (isEditor) handleRedo();
           break;
         case 'action.openMath':
-          if (isEditor) {
-            setEditingMathObj(null);
-            setShowMathModal(true);
-          }
+          if (isEditor) insertInlineEquationBox();
           break;
         case 'action.inkToMath':
           if (isEditor) handleConvertStrokesToMath(selectedStrokeIds);
@@ -515,6 +528,12 @@ export default function AxiomBoardApp() {
             setEditingGraphObj(null);
             setShowGraphModal(true);
           }
+          break;
+        case 'action.insertDesmos2d':
+          if (isEditor) quickInsertDesmos('2d');
+          break;
+        case 'action.insertDesmos3d':
+          if (isEditor) quickInsertDesmos('3d');
           break;
         case 'action.openSim':
           if (isEditor) setShowSimPicker(true);
@@ -843,6 +862,60 @@ export default function AxiomBoardApp() {
     }
   };
 
+  const handleUpdateStylusBindings = (next: StylusButtonMap) => {
+    setStylusBindings(next);
+    try {
+      localStorage.setItem('axiomboard_stylus', JSON.stringify(next));
+    } catch {}
+  };
+
+  const insertInlineEquationBox = () => {
+    if (!doc) return;
+    const pos = findNonOverlappingPos(420, 96);
+    const id = `math-${Date.now().toString(36)}`;
+    mutateDoc({
+      kind: 'upsert-object',
+      object: {
+        id,
+        layerId: activeLayerId,
+        type: 'math',
+        x: pos.x,
+        y: pos.y,
+        width: 420,
+        height: 96,
+        latex: '',
+        color: '#f1f5f9',
+        fontSize: 22,
+        displayMode: true,
+        background: 'rgba(15, 23, 42, 0.82)',
+      },
+    });
+    setAutoFocusMathTrigger({ id, nonce: Date.now() });
+  };
+
+  const quickInsertDesmos = (dimension: '2d' | '3d') => {
+    if (!doc) return;
+    const pos = findNonOverlappingPos(640, 420);
+    const url = dimension === '3d' ? 'https://www.desmos.com/3d' : 'https://www.desmos.com/calculator';
+    mutateDoc({
+      kind: 'upsert-object',
+      object: {
+        id: `desmos-${Date.now().toString(36)}`,
+        layerId: activeLayerId,
+        type: 'desmos',
+        dimension,
+        title: dimension === '3d' ? 'Desmos 3D Calculator' : 'Desmos 2D Graphing Calculator',
+        url,
+        embedUrl: url,
+        x: pos.x,
+        y: pos.y,
+        width: 640,
+        height: 420,
+      },
+    });
+    showToast(`Inserted live Desmos ${dimension.toUpperCase()} calculator!`);
+  };
+
   const findNonOverlappingPos = (w: number, h: number) => {
     const baseX = (window.innerWidth / 2 - viewport.x) / viewport.zoom - w / 2;
     const baseY = (window.innerHeight / 2 - viewport.y) / viewport.zoom - h / 2;
@@ -1151,6 +1224,10 @@ export default function AxiomBoardApp() {
               viewport={viewport}
               setViewport={setViewport}
               tool={tool}
+              eraserMode={eraserMode}
+              stylusBindings={stylusBindings}
+              onEffectiveToolChange={setEffectiveTool}
+              autoFocusMathTrigger={autoFocusMathTrigger}
               color={color}
               size={size}
               opacity={opacity}
@@ -1165,6 +1242,12 @@ export default function AxiomBoardApp() {
               onCommitStroke={(stroke) => mutateDoc({ kind: 'add-stroke', stroke })}
               onLiveStroke={(stroke) => collabRef.current?.sendLiveStroke(stroke)}
               onEraseStrokes={(ids) => mutateDoc({ kind: 'delete-strokes', ids })}
+              onReplaceStrokesPartial={(deletedIds, addedStrokes) => {
+                const ops: CollabOp[] = [];
+                if (deletedIds.length > 0) ops.push({ kind: 'delete-strokes', ids: deletedIds });
+                if (addedStrokes.length > 0) ops.push({ kind: 'add-strokes', strokes: addedStrokes });
+                if (ops.length > 0) mutateDocBatch(ops);
+              }}
               selectedStrokeIds={selectedStrokeIds}
               onSelectStrokeIds={setSelectedStrokeIds}
               onMoveStrokes={(ids, dx, dy) => mutateDoc({ kind: 'move-strokes', ids, dx, dy })}
@@ -1244,7 +1327,10 @@ export default function AxiomBoardApp() {
             <div className="ab-workspace__overlays">
               <ToolWheel
                 tool={tool}
+                effectiveTool={effectiveTool}
                 setTool={setTool}
+                eraserMode={eraserMode}
+                setEraserMode={setEraserMode}
                 color={color}
                 setColor={setColor}
                 size={size}
@@ -1252,16 +1338,15 @@ export default function AxiomBoardApp() {
                 opacity={opacity}
                 setOpacity={setOpacity}
                 keybinds={keybinds}
-                onOpenMath={() => {
-                  setEditingMathObj(null);
-                  setShowMathModal(true);
-                }}
+                onOpenMath={insertInlineEquationBox}
                 onInkToMath={() => handleConvertStrokesToMath(selectedStrokeIds)}
                 onOpenSim={() => setShowSimPicker(true)}
                 onOpenGraph={() => {
                   setEditingGraphObj(null);
                   setShowGraphModal(true);
                 }}
+                onQuickDesmos2d={() => quickInsertDesmos('2d')}
+                onQuickDesmos3d={() => quickInsertDesmos('3d')}
                 onUploadFileClick={() => fileInputRef.current?.click()}
                 onImportSketch={() => {
                   setSketchImportFile(null);
@@ -1600,6 +1685,8 @@ export default function AxiomBoardApp() {
         <KeybindsModal
           keybinds={keybinds}
           onChangeKeybinds={handleUpdateKeybinds}
+          stylusBindings={stylusBindings}
+          onChangeStylusBindings={handleUpdateStylusBindings}
           onClose={() => setShowKeybinds(false)}
         />
       )}

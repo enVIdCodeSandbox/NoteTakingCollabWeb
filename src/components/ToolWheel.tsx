@@ -24,9 +24,10 @@ import {
   LineChart,
   Wand2,
   FileUp,
+  Target,
 } from 'lucide-react';
-import type { ToolType } from '../types/canvas';
-import { formatShortcutHint, type KeybindActionId, type KeybindMap } from '../lib/keybinds';
+import type { EraserMode, ToolType } from '../types/canvas';
+import type { KeybindActionId, KeybindMap } from '../lib/keybinds';
 
 const PALETTE = [
   '#f8fafc',
@@ -43,7 +44,10 @@ const PALETTE = [
 
 interface ToolWheelProps {
   tool: ToolType;
+  effectiveTool?: ToolType;
   setTool: (t: ToolType) => void;
+  eraserMode: EraserMode;
+  setEraserMode: (m: EraserMode) => void;
   color: string;
   setColor: (c: string) => void;
   size: number;
@@ -53,15 +57,51 @@ interface ToolWheelProps {
   keybinds: KeybindMap;
   onOpenMath: () => void;
   onInkToMath: () => void;
-  onOpenSim: () => void;
   onOpenGraph: () => void;
+  onQuickDesmos2d: () => void;
+  onQuickDesmos3d: () => void;
+  onOpenSim: () => void;
   onUploadFileClick: () => void;
   onImportSketch: () => void;
 }
 
+function DockBtn({
+  label,
+  shortcut,
+  ariaLabel,
+  onClick,
+  className = '',
+  children,
+}: {
+  label: string;
+  shortcut?: string;
+  ariaLabel?: string;
+  onClick: () => void;
+  className?: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      aria-label={ariaLabel || (shortcut ? `${label} (${shortcut})` : label)}
+      onClick={onClick}
+      className={`ab-tool-dock__btn ${className}`}
+    >
+      {children}
+      <span className="ab-dock-tooltip" role="tooltip">
+        <span className="ab-dock-tooltip__label">{label}</span>
+        {shortcut && <kbd className="ab-dock-tooltip__kbd">{shortcut}</kbd>}
+      </span>
+    </button>
+  );
+}
+
 export function ToolWheel({
   tool,
+  effectiveTool,
   setTool,
+  eraserMode,
+  setEraserMode,
   color,
   setColor,
   size,
@@ -71,8 +111,10 @@ export function ToolWheel({
   keybinds,
   onOpenMath,
   onInkToMath,
-  onOpenSim,
   onOpenGraph,
+  onQuickDesmos2d,
+  onQuickDesmos3d,
+  onOpenSim,
   onUploadFileClick,
   onImportSketch,
 }: ToolWheelProps) {
@@ -80,27 +122,29 @@ export function ToolWheel({
     typeof window !== 'undefined' ? window.innerWidth > 768 : true
   );
 
-  const hint = (id: KeybindActionId) => formatShortcutHint(keybinds, id);
+  const activeTool = effectiveTool ?? tool;
+  const k = (id: KeybindActionId) => keybinds[id] || '';
 
-  const inkTools: { id: ToolType; label: string; icon: React.ReactNode }[] = [
-    { id: 'fountain', label: `Fountain Pen (Pressure)${hint('tool.fountain')}`, icon: <Feather size={16} /> },
-    { id: 'pen', label: `Technical Pen${hint('tool.pen')}`, icon: <Pen size={16} /> },
-    { id: 'pencil', label: `Graphite Pencil${hint('tool.pencil')}`, icon: <Pencil size={16} /> },
-    { id: 'highlighter', label: `Highlighter${hint('tool.highlighter')}`, icon: <Highlighter size={16} /> },
-    { id: 'marker', label: `Chisel Marker${hint('tool.marker')}`, icon: <Paintbrush size={16} /> },
-    { id: 'eraser', label: `Stroke Eraser${hint('tool.eraser')}`, icon: <Eraser size={16} /> },
-    { id: 'lasso', label: `Lasso Select Ink / Move Objects${hint('tool.lasso')}`, icon: <Lasso size={16} /> },
-    { id: 'hand', label: `Pan Canvas (Space)${hint('tool.hand')}`, icon: <Hand size={16} /> },
+  const inkTools: { id: ToolType; label: string; keyId: KeybindActionId; icon: React.ReactNode }[] = [
+    { id: 'fountain', label: 'Fountain Pen', keyId: 'tool.fountain', icon: <Feather size={16} /> },
+    { id: 'pen', label: 'Technical Pen', keyId: 'tool.pen', icon: <Pen size={16} /> },
+    { id: 'pencil', label: 'Graphite Pencil', keyId: 'tool.pencil', icon: <Pencil size={16} /> },
+    { id: 'highlighter', label: 'Highlighter', keyId: 'tool.highlighter', icon: <Highlighter size={16} /> },
+    { id: 'marker', label: 'Chisel Marker', keyId: 'tool.marker', icon: <Paintbrush size={16} /> },
+    { id: 'eraser', label: 'Eraser', keyId: 'tool.eraser', icon: <Eraser size={16} /> },
+    { id: 'laser', label: 'Laser Pointer', keyId: 'tool.laser', icon: <Target size={16} /> },
+    { id: 'lasso', label: 'Lasso Select / Move', keyId: 'tool.lasso', icon: <Lasso size={16} /> },
+    { id: 'hand', label: 'Hand / Pan', keyId: 'tool.hand', icon: <Hand size={16} /> },
   ];
 
-  const shapeTools: { id: ToolType; label: string; icon: React.ReactNode }[] = [
-    { id: 'line', label: `Line${hint('tool.line')}`, icon: <Minus size={14} /> },
-    { id: 'arrow', label: `Vector Arrow${hint('tool.arrow')}`, icon: <MoveUpRight size={14} /> },
-    { id: 'rect', label: `Rectangle${hint('tool.rect')}`, icon: <Square size={14} /> },
-    { id: 'ellipse', label: `Circle / Ellipse${hint('tool.ellipse')}`, icon: <Circle size={14} /> },
-    { id: 'axes', label: `2D Coordinate Axes${hint('tool.axes')}`, icon: <Axis3d size={14} /> },
-    { id: 'text', label: `Text Box${hint('tool.text')}`, icon: <Type size={14} /> },
-    { id: 'comment', label: `Pin Comment${hint('tool.comment')}`, icon: <MessageSquarePlus size={14} /> },
+  const shapeTools: { id: ToolType; label: string; keyId: KeybindActionId; icon: React.ReactNode }[] = [
+    { id: 'line', label: 'Line', keyId: 'tool.line', icon: <Minus size={14} /> },
+    { id: 'arrow', label: 'Vector Arrow', keyId: 'tool.arrow', icon: <MoveUpRight size={14} /> },
+    { id: 'rect', label: 'Rectangle', keyId: 'tool.rect', icon: <Square size={14} /> },
+    { id: 'ellipse', label: 'Circle / Ellipse', keyId: 'tool.ellipse', icon: <Circle size={14} /> },
+    { id: 'axes', label: '2D Axes', keyId: 'tool.axes', icon: <Axis3d size={14} /> },
+    { id: 'text', label: 'Text Box', keyId: 'tool.text', icon: <Type size={14} /> },
+    { id: 'comment', label: 'Pin Comment', keyId: 'tool.comment', icon: <MessageSquarePlus size={14} /> },
   ];
 
   return (
@@ -109,15 +153,15 @@ export function ToolWheel({
         <div className="ab-tool-dock__draw-row">
           <div className="ab-tool-dock__group">
             {inkTools.map((t) => (
-              <button
+              <DockBtn
                 key={t.id}
-                title={t.label}
-                aria-label={t.label}
+                label={t.label}
+                shortcut={k(t.keyId)}
                 onClick={() => setTool(t.id)}
-                className={`ab-tool-dock__btn ${tool === t.id ? 'is-active' : ''}`}
+                className={`${activeTool === t.id ? 'is-active' : ''} ${t.id === 'laser' ? 'ab-tool-dock__btn--laser' : ''}`}
               >
                 {t.icon}
-              </button>
+              </DockBtn>
             ))}
           </div>
 
@@ -125,15 +169,15 @@ export function ToolWheel({
 
           <div className="ab-tool-dock__grid">
             {shapeTools.map((t) => (
-              <button
+              <DockBtn
                 key={t.id}
-                title={t.label}
-                aria-label={t.label}
+                label={t.label}
+                shortcut={k(t.keyId)}
                 onClick={() => setTool(t.id)}
-                className={`ab-tool-dock__btn ab-tool-dock__btn--sm ${tool === t.id ? 'is-active' : ''}`}
+                className={`ab-tool-dock__btn--sm ${activeTool === t.id ? 'is-active' : ''}`}
               >
                 {t.icon}
-              </button>
+              </DockBtn>
             ))}
           </div>
         </div>
@@ -142,67 +186,116 @@ export function ToolWheel({
           <div className="ab-tool-dock__sep ab-hide-mobile" />
 
           <div className="ab-tool-dock__group">
-            <button
-              title="Toggle Color & Brush Size"
-              aria-label="Toggle Color and Brush Size"
+            <DockBtn
+              label="Color & Brush Size"
               onClick={() => setPaletteOpen((v) => !v)}
-              className={`ab-tool-dock__btn ab-mobile-only ${paletteOpen ? 'is-active' : ''}`}
+              className={`ab-mobile-only ${paletteOpen ? 'is-active' : ''}`}
             >
               <Palette size={16} color={color} />
-            </button>
-            <button
-              title={`Insert LaTeX Math / Physics Equation${hint('action.openMath')}`}
-              aria-label="Insert LaTeX Equation"
+            </DockBtn>
+            <DockBtn
+              label="Insert Equation Box"
+              shortcut={k('action.openMath')}
+              ariaLabel="Insert LaTeX Equation"
               onClick={onOpenMath}
-              className="ab-tool-dock__btn ab-tool-dock__btn--math"
+              className="ab-tool-dock__btn--math"
             >
               <Sigma size={16} />
-            </button>
-            <button
-              title={`Convert Handwritten Ink to Crisp LaTeX${hint('action.inkToMath')}`}
-              aria-label="Convert Handwritten Ink to LaTeX"
+            </DockBtn>
+            <DockBtn
+              label="Ink to LaTeX"
+              shortcut={k('action.inkToMath')}
+              ariaLabel="Convert Handwritten Ink to LaTeX"
               onClick={onInkToMath}
-              className="ab-tool-dock__btn ab-tool-dock__btn--wand"
+              className="ab-tool-dock__btn--wand"
             >
               <Wand2 size={16} />
-            </button>
-            <button
-              title={`Graph Human Math/Physics Text or Import Desmos (2D & 3D)${hint('action.openGraph')}`}
-              aria-label="Graph Text or Import Desmos"
+            </DockBtn>
+            <DockBtn
+              label="Smart Graph / Import"
+              shortcut={k('action.openGraph')}
+              ariaLabel="Graph Text or Import Desmos"
               onClick={onOpenGraph}
-              className="ab-tool-dock__btn ab-tool-dock__btn--graph"
+              className="ab-tool-dock__btn--graph"
             >
               <LineChart size={16} />
-            </button>
-            <button
-              title={`Insert or Build Runnable Science Simulation${hint('action.openSim')}`}
-              aria-label="Insert or Build Science Simulation"
+            </DockBtn>
+            <div className="ab-tool-dock__grid">
+              <DockBtn
+                label="Quick Desmos 2D"
+                shortcut={k('action.insertDesmos2d')}
+                ariaLabel="Insert Desmos 2D Graph"
+                onClick={onQuickDesmos2d}
+                className="ab-tool-dock__btn--sm ab-tool-dock__btn--desmos"
+              >
+                <span className="ab-dock-mini-tag">2D</span>
+              </DockBtn>
+              <DockBtn
+                label="Quick Desmos 3D"
+                shortcut={k('action.insertDesmos3d')}
+                ariaLabel="Insert Desmos 3D Graph"
+                onClick={onQuickDesmos3d}
+                className="ab-tool-dock__btn--sm ab-tool-dock__btn--desmos3d"
+              >
+                <span className="ab-dock-mini-tag">3D</span>
+              </DockBtn>
+            </div>
+            <DockBtn
+              label="Science Simulation"
+              shortcut={k('action.openSim')}
+              ariaLabel="Insert or Build Science Simulation"
               onClick={onOpenSim}
-              className="ab-tool-dock__btn ab-tool-dock__btn--sim"
+              className="ab-tool-dock__btn--sim"
             >
               <Atom size={16} />
-            </button>
-            <button
-              title={`Upload Image, Video, PDF, or File${hint('action.uploadMedia')}`}
-              aria-label="Upload Media or File"
+            </DockBtn>
+            <DockBtn
+              label="Upload Media / PDF"
+              shortcut={k('action.uploadMedia')}
+              ariaLabel="Upload Media or File"
               onClick={onUploadFileClick}
-              className="ab-tool-dock__btn ab-tool-dock__btn--media"
+              className="ab-tool-dock__btn--media"
             >
               <ImagePlus size={16} />
-            </button>
-            <button
-              title={`Import Sketch (Freeform, Concepts, SVG, PDF, Xournal++, Image)${hint('action.importSketch')}`}
-              aria-label="Import Sketch"
+            </DockBtn>
+            <DockBtn
+              label="Import Sketch"
+              shortcut={k('action.importSketch')}
+              ariaLabel="Import Sketch"
               onClick={onImportSketch}
-              className="ab-tool-dock__btn ab-tool-dock__btn--import"
+              className="ab-tool-dock__btn--import"
             >
               <FileUp size={16} />
-            </button>
+            </DockBtn>
           </div>
         </div>
       </nav>
 
       <div className={`ab-palette-bar ${paletteOpen ? '' : 'is-collapsed-mobile'}`} aria-label="Brush Color and Size">
+        {activeTool === 'eraser' && (
+          <>
+            <div className="ab-row" style={{ gap: 4 }}>
+              <button
+                type="button"
+                onClick={() => setEraserMode('partial')}
+                className={`ab-chip ${eraserMode === 'partial' ? 'is-active' : ''}`}
+                style={{ padding: '4px 9px', fontSize: 11 }}
+              >
+                Area Cut
+              </button>
+              <button
+                type="button"
+                onClick={() => setEraserMode('stroke')}
+                className={`ab-chip ${eraserMode === 'stroke' ? 'is-active' : ''}`}
+                style={{ padding: '4px 9px', fontSize: 11 }}
+              >
+                Whole Stroke
+              </button>
+            </div>
+            <div className="ab-palette-bar__sep" />
+          </>
+        )}
+
         <div className="ab-palette-bar__swatches">
           {PALETTE.map((c) => (
             <button

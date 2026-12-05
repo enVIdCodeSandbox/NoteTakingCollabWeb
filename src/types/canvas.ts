@@ -5,6 +5,7 @@ export type ToolType =
   | 'highlighter'
   | 'marker'
   | 'eraser'
+  | 'laser'
   | 'lasso'
   | 'hand'
   | 'line'
@@ -17,6 +18,16 @@ export type ToolType =
   | 'image'
   | 'simulation'
   | 'comment';
+
+export type EraserMode = 'partial' | 'stroke';
+
+export type StylusButtonAction = 'none' | 'eraser' | 'hand' | 'lasso' | 'laser';
+
+export interface StylusButtonMap {
+  barrel1: StylusButtonAction;
+  barrel2: StylusButtonAction;
+  eraserEnd: StylusButtonAction;
+}
 
 export type PaperTemplate =
   | 'dark-grid'
