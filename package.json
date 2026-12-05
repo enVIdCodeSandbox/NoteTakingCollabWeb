@@ -15,6 +15,7 @@
     "jspdf": "^3.0.1",
     "katex": "^0.19.1",
     "lucide-react": "^0.511.0",
+    "mathlive": "^0.111.4",
     "next": "latest",
     "pdfjs-dist": "^5.2.133",
     "qrcode": "^1.5.4",

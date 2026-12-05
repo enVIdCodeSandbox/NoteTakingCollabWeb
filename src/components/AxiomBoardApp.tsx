@@ -481,7 +481,9 @@ export default function AxiomBoardApp() {
         target instanceof HTMLInputElement ||
         target instanceof HTMLTextAreaElement ||
         target instanceof HTMLSelectElement ||
-        target?.isContentEditable
+        target?.isContentEditable ||
+        target?.tagName === 'MATH-FIELD' ||
+        Boolean(target?.closest?.('math-field, .ab-desmos-inline-wrap'))
       ) {
         return;
       }

@@ -33,9 +33,7 @@ import {
   PAGE_OFFSET_Y,
 } from '../lib/renderer';
 import {
-  autoFormatLatex,
   DESMOS_SPECIAL_SYMBOLS,
-  formatDesmosInput,
   renderLatexToHtml,
 } from '../lib/latex';
 import { eraseStrokesPartial } from '../lib/eraser';
@@ -43,6 +41,7 @@ import { interpretHumanMath } from '../lib/mathInterpreter';
 import { captureSingleDesmosCard } from '../lib/captureDesmos';
 import { SimulationCard } from './SimulationCard';
 import { GraphCard } from './GraphCard';
+import { DesmosEquationLines, type DesmosEquationLinesHandle } from './DesmosEquationLines';
 
 interface CanvasViewportProps {
   doc: NotebookDocument;
@@ -166,7 +165,7 @@ export function CanvasViewport({
   const [editingTextId, setEditingTextId] = useState<string | null>(null);
   const [editingMathId, setEditingMathId] = useState<string | null>(null);
   const [showInlineSymPad, setShowInlineSymPad] = useState(false);
-  const inlineMathInputRef = useRef<HTMLTextAreaElement | null>(null);
+  const desmosEqRef = useRef<DesmosEquationLinesHandle | null>(null);
   const [openCommentId, setOpenCommentId] = useState<string | null>(null);
   const [replyDraft, setReplyDraft] = useState('');
   const [spaceDown, setSpaceDown] = useState(false);
@@ -226,7 +225,7 @@ export function CanvasViewport({
     setEditingMathId(autoFocusMathTrigger.id);
     setShowInlineSymPad(false);
     requestAnimationFrame(() => {
-      inlineMathInputRef.current?.focus();
+      desmosEqRef.current?.focusLine(0);
     });
   }, [autoFocusMathTrigger]);
 
@@ -981,8 +980,12 @@ export function CanvasViewport({
       return;
     }
 
-    // Real-time smooth laser pointer driven by physical cursor speed (fades cleanly when stationary)
+    // Real-time smooth laser pointer driven by click-hold + physical cursor speed (fades cleanly when stationary)
     if (activeTool === 'laser') {
+      if ((e.buttons & (1 | 4)) === 0) {
+        lastLaserSampleRef.current = null;
+        return;
+      }
       const stageRect = containerRef.current?.getBoundingClientRect();
       if (stageRect) {
         const now = performance.now();
@@ -1483,76 +1486,43 @@ export function CanvasViewport({
                     }}
                     className={`ab-obj__math-box ${isInlineEditing ? 'is-inline-editing' : ''}`}
                   >
-                    <div
-                      dangerouslySetInnerHTML={{
-                        __html: renderLatexToHtml(obj.latex || String.raw`\text{Type equation...}`, obj.displayMode).html,
-                      }}
-                    />
-
                     {isInlineEditing ? (
-                      <div className="ab-inline-math-bar" onPointerDown={(e) => e.stopPropagation()}>
-                        <textarea
-                          ref={inlineMathInputRef}
-                          autoFocus
-                          rows={Math.min(6, Math.max(1, obj.latex.split('\n').length))}
-                          value={obj.latex}
-                          placeholder="Type math lines (1/2, x^2, sqrt, theta) · Enter = next line"
-                          onChange={(e) => {
-                            const pos = e.currentTarget.selectionStart ?? e.target.value.length;
-                            const res = formatDesmosInput(e.target.value, pos);
-                            onUpsertObject({ ...obj, latex: res.value });
-                            requestAnimationFrame(() => {
-                              inlineMathInputRef.current?.setSelectionRange(res.cursor, res.cursor);
-                            });
-                          }}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
-                              e.preventDefault();
-                              onUpsertObject({ ...obj, latex: autoFormatLatex(obj.latex) });
-                              setEditingMathId(null);
-                              setShowInlineSymPad(false);
-                            } else if (e.key === 'Enter') {
-                              e.preventDefault();
-                              const pos = e.currentTarget.selectionStart ?? obj.latex.length;
-                              const before = autoFormatLatex(obj.latex.slice(0, pos));
-                              const after = obj.latex.slice(pos);
-                              const nextVal = before + '\n' + after;
-                              const nextPos = before.length + 1;
-                              onUpsertObject({ ...obj, latex: nextVal });
-                              requestAnimationFrame(() => {
-                                inlineMathInputRef.current?.setSelectionRange(nextPos, nextPos);
-                              });
-                            } else if (e.key === 'Escape') {
-                              e.preventDefault();
-                              onUpsertObject({ ...obj, latex: autoFormatLatex(obj.latex) });
-                              setEditingMathId(null);
-                              setShowInlineSymPad(false);
-                            }
-                          }}
-                          className="ab-inline-math-bar__input ab-inline-math-bar__textarea"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => {
-                            onUpsertObject({ ...obj, latex: autoFormatLatex(obj.latex) });
+                      <div className="ab-desmos-inline-wrap" onPointerDown={(e) => e.stopPropagation()}>
+                        <DesmosEquationLines
+                          ref={desmosEqRef}
+                          latex={obj.latex}
+                          color={obj.color}
+                          fontSize={obj.fontSize}
+                          onChange={(nextLatex) => onUpsertObject({ ...obj, latex: nextLatex })}
+                          onDone={() => {
                             setEditingMathId(null);
                             setShowInlineSymPad(false);
                           }}
-                          title="Done (Ctrl+Enter or click canvas)"
-                          className="ab-btn ab-btn--primary ab-btn--icon"
-                          style={{ width: 26, height: 26, borderRadius: '50%' }}
-                        >
-                          <Check size={13} />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setShowInlineSymPad((v) => !v)}
-                          title="Insert Special Symbols"
-                          aria-label="Insert Special Symbols"
-                          className={`ab-math-symbol-circle-btn ${showInlineSymPad ? 'is-active' : ''}`}
-                        >
-                          <Keyboard size={13} />
-                        </button>
+                        />
+                        <div className="ab-desmos-corner-actions">
+                          <button
+                            type="button"
+                            onClick={() => setShowInlineSymPad((v) => !v)}
+                            title="Insert Special Symbols"
+                            aria-label="Insert Special Symbols"
+                            className={`ab-math-symbol-circle-btn ${showInlineSymPad ? 'is-active' : ''}`}
+                          >
+                            <Keyboard size={13} />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingMathId(null);
+                              setShowInlineSymPad(false);
+                            }}
+                            title="Done"
+                            aria-label="Done Editing Equation"
+                            className="ab-btn ab-btn--primary ab-btn--icon"
+                            style={{ width: 26, height: 26, borderRadius: '50%' }}
+                          >
+                            <Check size={13} />
+                          </button>
+                        </div>
 
                         {showInlineSymPad && (
                           <div className="ab-inline-math-pad">
@@ -1561,19 +1531,7 @@ export function CanvasViewport({
                                 key={sym.label}
                                 type="button"
                                 onClick={() => {
-                                  const inp = inlineMathInputRef.current;
-                                  const pos = inp?.selectionStart ?? obj.latex.length;
-                                  const next =
-                                    obj.latex.slice(0, pos) + sym.insert + obj.latex.slice(pos);
-                                  const nextPos = Math.max(
-                                    0,
-                                    pos + sym.insert.length + (sym.cursorOffset ?? 0)
-                                  );
-                                  onUpsertObject({ ...obj, latex: next });
-                                  requestAnimationFrame(() => {
-                                    inp?.focus();
-                                    inp?.setSelectionRange(nextPos, nextPos);
-                                  });
+                                  desmosEqRef.current?.insertLatex(sym.latex);
                                 }}
                                 className="ab-symbol-pad__btn"
                                 title={sym.label}
@@ -1585,14 +1543,21 @@ export function CanvasViewport({
                         )}
                       </div>
                     ) : (
-                      <button
-                        onPointerDown={(e) => e.stopPropagation()}
-                        onClick={() => onEditMath(obj)}
-                        title="Open Full Equation Dialog"
-                        className="ab-obj__math-box-edit"
-                      >
-                        <Edit3 size={13} />
-                      </button>
+                      <>
+                        <div
+                          dangerouslySetInnerHTML={{
+                            __html: renderLatexToHtml(obj.latex || String.raw`\text{Double-click to type math...}`, obj.displayMode).html,
+                          }}
+                        />
+                        <button
+                          onPointerDown={(e) => e.stopPropagation()}
+                          onClick={() => onEditMath(obj)}
+                          title="Open Full Equation Templates"
+                          className="ab-obj__math-box-edit"
+                        >
+                          <Edit3 size={13} />
+                        </button>
+                      </>
                     )}
 
                     {graphHint && (
