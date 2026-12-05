@@ -22,6 +22,7 @@ import {
 } from './db.ts';
 import {
   authMiddleware,
+  createGuestSession,
   createSession,
   hashPassword,
   randomColor,
@@ -294,6 +295,10 @@ async function bootstrap() {
   });
 
   app.get('/api/auth/me', authMiddleware, (req: AuthedRequest, res) => {
+    if (req.user!.isGuest) {
+      res.json({ user: { ...req.user, storageDir: null }, sessions: [] });
+      return;
+    }
     const sessions = db
       .prepare('SELECT device, created_at FROM sessions WHERE user_id = ? AND expires_at > ? ORDER BY created_at DESC')
       .all(req.user!.id, Date.now());
@@ -301,6 +306,86 @@ async function bootstrap() {
       | { storage_dir: string | null }
       | undefined;
     res.json({ user: { ...req.user, storageDir: uRow?.storage_dir ?? null }, sessions });
+  });
+
+  app.get('/api/public/share', (req, res) => {
+    const nbId = typeof req.query.notebook === 'string' ? req.query.notebook.trim() : '';
+    const code = typeof req.query.code === 'string' ? req.query.code.trim().toUpperCase() : '';
+    if (!nbId && !code) {
+      res.status(400).json({ error: 'Notebook ID or share code is required' });
+      return;
+    }
+    const row = (nbId
+      ? db
+          .prepare(
+            `SELECT n.id, n.title, n.share_code, n.share_role, u.display_name as owner_name
+             FROM notebooks n JOIN users u ON u.id = n.owner_id WHERE n.id = ?`
+          )
+          .get(nbId)
+      : db
+          .prepare(
+            `SELECT n.id, n.title, n.share_code, n.share_role, u.display_name as owner_name
+             FROM notebooks n JOIN users u ON u.id = n.owner_id WHERE n.share_code = ?`
+          )
+          .get(code)) as
+      | { id: string; title: string; share_code: string; share_role: string; owner_name: string }
+      | undefined;
+
+    if (!row || row.share_role === 'none') {
+      res.status(403).json({ error: 'Guest access is disabled for this sheet' });
+      return;
+    }
+    if (code && row.share_code !== code) {
+      res.status(403).json({ error: 'Invalid share link code' });
+      return;
+    }
+    res.json({
+      notebookId: row.id,
+      title: row.title,
+      ownerName: row.owner_name,
+      shareRole: row.share_role,
+    });
+  });
+
+  app.post('/api/auth/guest', (req, res) => {
+    const nbId = typeof req.body?.notebookId === 'string' ? req.body.notebookId.trim() : '';
+    const code = typeof req.body?.shareCode === 'string' ? req.body.shareCode.trim().toUpperCase() : '';
+    const displayName = typeof req.body?.displayName === 'string' ? req.body.displayName : 'Guest';
+    const device = typeof req.body?.device === 'string' ? req.body.device : 'Web Browser';
+    if (!nbId && !code) {
+      res.status(400).json({ error: 'Notebook ID or share code is required' });
+      return;
+    }
+    const row = (nbId
+      ? db.prepare('SELECT id, share_code, share_role FROM notebooks WHERE id = ?').get(nbId)
+      : db.prepare('SELECT id, share_code, share_role FROM notebooks WHERE share_code = ?').get(code)) as
+      | { id: string; share_code: string; share_role: string }
+      | undefined;
+
+    if (!row || row.share_role === 'none') {
+      res.status(403).json({ error: 'Guest access is not enabled for this sheet' });
+      return;
+    }
+    if (code && row.share_code !== code) {
+      res.status(403).json({ error: 'Invalid share code' });
+      return;
+    }
+
+    const session = createGuestSession(row.id, displayName, device);
+    res.json({
+      token: session.token,
+      notebookId: row.id,
+      shareRole: row.share_role,
+      user: {
+        id: session.user.id,
+        username: session.user.username,
+        email: session.user.email,
+        displayName: session.user.display_name,
+        color: session.user.color,
+        isGuest: true,
+        guestNotebookId: row.id,
+      },
+    });
   });
 
   app.post('/api/auth/logout', authMiddleware, (req: AuthedRequest, res) => {
@@ -313,10 +398,18 @@ async function bootstrap() {
   // --- Per-User Exact Session / Viewport Resume State ---
 
   app.get('/api/user/state', authMiddleware, (req: AuthedRequest, res) => {
+    if (req.user!.isGuest) {
+      res.json({ activeNotebookId: req.user!.guestNotebookId || null, notebooks: {} });
+      return;
+    }
     res.json(getUserViewState(req.user!.id));
   });
 
   const handleSaveUserState = (req: AuthedRequest, res: express.Response) => {
+    if (req.user!.isGuest) {
+      res.json({ ok: true });
+      return;
+    }
     saveUserViewState(req.user!.id, req.body || {});
     res.json({ ok: true });
   };
@@ -402,10 +495,14 @@ async function bootstrap() {
   // --- Notebooks Routes ---
 
   app.get('/api/notebooks', authMiddleware, (req: AuthedRequest, res) => {
+    if (req.user!.isGuest) {
+      res.json({ notebooks: [] });
+      return;
+    }
     const userId = req.user!.id;
     const owned = db
       .prepare(
-        `SELECT n.id, n.title, n.owner_id, u.display_name as owner_name, 'owner' as role, n.share_code, n.share_role, n.updated_at
+        `SELECT n.id, n.title, n.owner_id, u.display_name as owner_name, 'owner' as role, n.share_code, n.share_role, n.updated_at, n.content_json
          FROM notebooks n
          JOIN users u ON u.id = n.owner_id
          WHERE n.owner_id = ?`
@@ -414,7 +511,7 @@ async function bootstrap() {
 
     const shared = db
       .prepare(
-        `SELECT n.id, n.title, n.owner_id, u.display_name as owner_name, nc.role, n.share_code, n.share_role, n.updated_at
+        `SELECT n.id, n.title, n.owner_id, u.display_name as owner_name, nc.role, n.share_code, n.share_role, n.updated_at, n.content_json
          FROM notebook_collaborators nc
          JOIN notebooks n ON n.id = nc.notebook_id
          JOIN users u ON u.id = n.owner_id
@@ -423,22 +520,46 @@ async function bootstrap() {
       .all(userId);
 
     const all = [...owned, ...shared]
-      .map((r: any) => ({
-        id: r.id,
-        title: r.title,
-        ownerId: r.owner_id,
-        ownerName: r.owner_name,
-        role: r.role,
-        shareCode: r.share_code,
-        shareRole: r.share_role,
-        updatedAt: r.updated_at,
-      }))
+      .map((r: any) => {
+        let template: string | undefined;
+        let mode: string | undefined;
+        let strokeCount = 0;
+        let objectCount = 0;
+        let pageCount = 1;
+        try {
+          const parsed = JSON.parse(r.content_json || '{}');
+          template = parsed.template;
+          mode = parsed.mode;
+          strokeCount = Array.isArray(parsed.strokes) ? parsed.strokes.length : 0;
+          objectCount = Array.isArray(parsed.objects) ? parsed.objects.length : 0;
+          pageCount = typeof parsed.pageCount === 'number' ? parsed.pageCount : 1;
+        } catch {}
+        return {
+          id: r.id,
+          title: r.title,
+          ownerId: r.owner_id,
+          ownerName: r.owner_name,
+          role: r.role,
+          shareCode: r.share_code,
+          shareRole: r.share_role,
+          updatedAt: r.updated_at,
+          template,
+          mode,
+          strokeCount,
+          objectCount,
+          pageCount,
+        };
+      })
       .sort((a, b) => b.updatedAt - a.updatedAt);
 
     res.json({ notebooks: all });
   });
 
   app.post('/api/notebooks', authMiddleware, (req: AuthedRequest, res) => {
+    if (req.user!.isGuest) {
+      res.status(403).json({ error: 'Guests cannot create notebooks. Please sign in.' });
+      return;
+    }
     const title = String(req.body?.title || 'Untitled Notebook').trim() || 'Untitled Notebook';
     const id = crypto.randomUUID();
     const shareCode = crypto.randomBytes(4).toString('hex').toUpperCase();
@@ -521,13 +642,17 @@ async function bootstrap() {
       return;
     }
 
-    let role: 'owner' | 'editor' | 'viewer' | null = null;
-    if (nb.owner_id === req.user!.id) {
+    let role: 'owner' | 'editor' | 'commenter' | 'viewer' | null = null;
+    if (req.user!.isGuest) {
+      if (req.user!.guestNotebookId === nb.id && nb.share_role !== 'none') {
+        role = nb.share_role;
+      }
+    } else if (nb.owner_id === req.user!.id) {
       role = 'owner';
     } else {
       const collab = db
         .prepare('SELECT role FROM notebook_collaborators WHERE notebook_id = ? AND user_id = ?')
-        .get(nb.id, req.user!.id) as { role: 'editor' | 'viewer' } | undefined;
+        .get(nb.id, req.user!.id) as { role: 'editor' | 'viewer' | 'commenter' } | undefined;
       if (collab) role = collab.role;
       else if (nb.share_role !== 'none') role = nb.share_role;
     }
@@ -539,7 +664,7 @@ async function bootstrap() {
 
     res.json({
       role,
-      shareCode: nb.share_code,
+      shareCode: req.user!.isGuest ? '' : nb.share_code,
       shareRole: nb.share_role,
       document: JSON.parse(nb.content_json),
     });

@@ -284,6 +284,8 @@ export interface UserProfile {
   displayName: string;
   color: string;
   storageDir?: string | null;
+  isGuest?: boolean;
+  guestNotebookId?: string;
 }
 
 export interface CollaboratorAccessEntry {
@@ -314,6 +316,11 @@ export interface NotebookSummary {
   shareCode: string;
   shareRole: ShareLinkRole;
   updatedAt: number;
+  template?: PaperTemplate;
+  mode?: CanvasMode;
+  strokeCount?: number;
+  objectCount?: number;
+  pageCount?: number;
 }
 
 export interface Viewport {

@@ -1,23 +1,52 @@
 'use client';
 
 import React, { useState } from 'react';
-import { Atom, Smartphone, Laptop, Lock, Mail, User as UserIcon } from 'lucide-react';
+import { Atom, Smartphone, Laptop, Lock, Mail, User as UserIcon, Eye } from 'lucide-react';
 import { api, setStoredToken } from '../lib/api';
-import type { UserProfile } from '../types/canvas';
+import type { ShareLinkRole, UserProfile } from '../types/canvas';
 
-interface AuthModalProps {
-  onAuthenticated: (user: UserProfile) => void;
+interface PublicShareInfo {
+  notebookId: string;
+  title: string;
+  ownerName: string;
+  shareRole: ShareLinkRole;
+  shareCode?: string;
 }
 
-export function AuthModal({ onAuthenticated }: AuthModalProps) {
+interface AuthModalProps {
+  publicShare?: PublicShareInfo | null;
+  onAuthenticated: (user: UserProfile, guestNotebookId?: string) => void;
+}
+
+export function AuthModal({ publicShare, onAuthenticated }: AuthModalProps) {
   const [mode, setMode] = useState<'login' | 'register'>('login');
   const [identifier, setIdentifier] = useState('');
   const [username, setUsername] = useState('');
   const [email, setEmail] = useState('');
   const [displayName, setDisplayName] = useState('');
   const [password, setPassword] = useState('');
+  const [guestName, setGuestName] = useState('');
+  const [guestCode, setGuestCode] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+
+  const handleGuestJoin = async (nbId?: string, code?: string) => {
+    setError('');
+    setLoading(true);
+    try {
+      const res = await api.joinAsGuest({
+        notebookId: nbId,
+        shareCode: code,
+        displayName: guestName.trim() || 'Guest',
+      });
+      setStoredToken(res.token);
+      onAuthenticated(res.user, res.notebookId);
+    } catch (err: any) {
+      setError(err?.message || 'Guest access unavailable for this sheet');
+    } finally {
+      setLoading(false);
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -173,6 +202,60 @@ export function AuthModal({ onAuthenticated }: AuthModalProps) {
               {loading ? 'Please wait...' : mode === 'login' ? 'Sign In & Sync Devices' : 'Create Account'}
             </button>
           </form>
+
+          {publicShare ? (
+            <div className="ab-card-box" style={{ marginTop: 6, borderColor: 'rgba(16, 185, 129, 0.45)' }}>
+              <div className="ab-row ab-row--between">
+                <strong style={{ fontSize: 12.5, color: '#6ee7b7' }}>
+                  Public Sheet: {publicShare.title}
+                </strong>
+                <span className="ab-badge ab-badge--emerald">{publicShare.shareRole}</span>
+              </div>
+              <span className="ab-muted" style={{ fontSize: 11.5 }}>
+                Shared by {publicShare.ownerName}. No account required to open as guest.
+              </span>
+              <div className="ab-row" style={{ gap: 6, marginTop: 4 }}>
+                <input
+                  value={guestName}
+                  onChange={(e) => setGuestName(e.target.value)}
+                  placeholder="Guest display name (optional)"
+                  className="ab-input"
+                  style={{ flex: 1 }}
+                />
+                <button
+                  type="button"
+                  disabled={loading}
+                  onClick={() => handleGuestJoin(publicShare.notebookId, publicShare.shareCode)}
+                  className="ab-btn ab-btn--emerald"
+                >
+                  <Eye size={14} /> Join as Guest
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="ab-card-box" style={{ marginTop: 4, padding: '10px 12px' }}>
+              <span className="ab-muted" style={{ fontSize: 11.5 }}>
+                Have a public share code? View without an account:
+              </span>
+              <div className="ab-row" style={{ gap: 6 }}>
+                <input
+                  value={guestCode}
+                  onChange={(e) => setGuestCode(e.target.value.toUpperCase())}
+                  placeholder="Share code (e.g. E354AEFA)"
+                  className="ab-input ab-mono"
+                  style={{ flex: 1, fontSize: 12 }}
+                />
+                <button
+                  type="button"
+                  disabled={loading || !guestCode.trim()}
+                  onClick={() => handleGuestJoin(undefined, guestCode)}
+                  className="ab-btn ab-btn--soft-emerald ab-btn--sm"
+                >
+                  <Eye size={13} /> Guest View
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       </div>
     </div>

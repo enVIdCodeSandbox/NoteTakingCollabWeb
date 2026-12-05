@@ -20,6 +20,7 @@ import {
   Keyboard,
   Edit3,
   MoreVertical,
+  LayoutGrid,
 } from 'lucide-react';
 import type {
   CanvasObject,
@@ -75,6 +76,7 @@ import { ExportModal } from './ExportModal';
 import { ShareModal } from './ShareModal';
 import { StorageSettingsModal } from './StorageSettingsModal';
 import { CameraCaptureModal } from './CameraCaptureModal';
+import { DashboardView } from './DashboardView';
 import { captureMultipleDesmosCards } from '../lib/captureDesmos';
 import { DEFAULT_CUSTOM_SIM_CODE } from '../simulations/custom';
 import { USER_BUILT_SIM_ID } from '../simulations/builder';
@@ -131,6 +133,18 @@ export default function AxiomBoardApp() {
   const [showCameraModal, setShowCameraModal] = useState(false);
   const [capturingDesmosForExport, setCapturingDesmosForExport] = useState(false);
   const [showMobileMenu, setShowMobileMenu] = useState(false);
+  const [viewMode, setViewMode] = useState<'dashboard' | 'editor'>(() => {
+    if (typeof window === 'undefined') return 'dashboard';
+    const p = new URLSearchParams(window.location.search);
+    return p.get('notebook') || p.get('code') ? 'editor' : 'dashboard';
+  });
+  const [publicShareInfo, setPublicShareInfo] = useState<{
+    notebookId: string;
+    title: string;
+    ownerName: string;
+    shareRole: ShareLinkRole;
+    shareCode?: string;
+  } | null>(null);
   const [showKeybinds, setShowKeybinds] = useState(false);
   const [keybinds, setKeybinds] = useState<KeybindMap>(() => {
     if (typeof window === 'undefined') return getDefaultKeybinds();
@@ -166,15 +180,48 @@ export default function AxiomBoardApp() {
   }, []);
 
   useEffect(() => {
-    if (!getStoredToken()) {
-      setAuthChecked(true);
+    const params = new URLSearchParams(window.location.search);
+    const urlNb = params.get('notebook') || undefined;
+    const urlCode = params.get('code') || undefined;
+
+    if (getStoredToken()) {
+      api
+        .me()
+        .then((res) => {
+          setUser(res.user);
+          if (res.user.isGuest && res.user.guestNotebookId) {
+            setActiveNbId(res.user.guestNotebookId);
+            setViewMode('editor');
+          } else if (urlNb || urlCode) {
+            setViewMode('editor');
+          }
+        })
+        .catch(() => setStoredToken(null))
+        .finally(() => setAuthChecked(true));
       return;
     }
-    api
-      .me()
-      .then((res) => setUser(res.user))
-      .catch(() => setStoredToken(null))
-      .finally(() => setAuthChecked(true));
+
+    if (urlNb || urlCode) {
+      api
+        .inspectPublicShare(urlNb, urlCode)
+        .then(async (info) => {
+          setPublicShareInfo({ ...info, shareCode: urlCode });
+          // Automatically enter as guest for public viewing when enabled for everyone
+          const guestRes = await api.joinAsGuest({
+            notebookId: info.notebookId,
+            shareCode: urlCode,
+          });
+          setStoredToken(guestRes.token);
+          setUser(guestRes.user);
+          setActiveNbId(guestRes.notebookId);
+          setViewMode('editor');
+        })
+        .catch(() => {})
+        .finally(() => setAuthChecked(true));
+      return;
+    }
+
+    setAuthChecked(true);
   }, []);
 
   const refreshNotebooks = useCallback(async (selectId?: string) => {
@@ -202,7 +249,7 @@ export default function AxiomBoardApp() {
   }, []);
 
   useEffect(() => {
-    if (user) {
+    if (user && !user.isGuest) {
       refreshNotebooks().catch(console.error);
       api
         .getKeybinds()
@@ -801,7 +848,21 @@ export default function AxiomBoardApp() {
   }
 
   if (!user) {
-    return <AuthModal onAuthenticated={(u) => setUser(u)} />;
+    return (
+      <AuthModal
+        publicShare={publicShareInfo}
+        onAuthenticated={(u, guestNbId) => {
+          setUser(u);
+          if (u.isGuest && guestNbId) {
+            setActiveNbId(guestNbId);
+            setViewMode('editor');
+          } else {
+            const p = new URLSearchParams(window.location.search);
+            setViewMode(p.get('notebook') || p.get('code') ? 'editor' : 'dashboard');
+          }
+        }}
+      />
+    );
   }
 
   const readOnly = role === 'viewer' || role === 'commenter';
@@ -954,64 +1015,136 @@ export default function AxiomBoardApp() {
 
   return (
     <div className="ab-app">
-      <input
-        ref={fileInputRef}
-        type="file"
-        multiple
-        className="ab-hidden"
-        onChange={(e) => {
-          if (e.target.files) {
-            Array.from(e.target.files).forEach((f) => ingestFile(f));
-            e.target.value = '';
-          }
-        }}
-      />
-      <input
-        ref={pdfInputRef}
-        type="file"
-        accept="application/pdf"
-        className="ab-hidden"
-        onChange={(e) => {
-          if (e.target.files?.[0]) {
-            ingestFile(e.target.files[0]);
-            e.target.value = '';
-          }
-        }}
-      />
+      {!user.isGuest && viewMode === 'dashboard' ? (
+        <DashboardView
+          user={user}
+          notebooks={notebooks}
+          onOpenNotebook={(id) => {
+            restoredNbRef.current = null;
+            setActiveNbId(id);
+            setViewMode('editor');
+          }}
+          onQuickCreate={async (opts) => {
+            const res = await api.createNotebook(opts.title, opts);
+            await refreshNotebooks(res.notebook.id);
+            setViewMode('editor');
+            showToast(`Created "${res.notebook.title}"!`);
+          }}
+          onOpenCustomCreate={() => setShowDocModal('create')}
+          onRenameNotebook={async (id, title) => {
+            await api.renameNotebook(id, title);
+            if (id === activeNbId) {
+              mutateDoc({ kind: 'update-meta', title }, false);
+            }
+            setNotebooks((prev) => prev.map((n) => (n.id === id ? { ...n, title } : n)));
+            showToast(`Renamed sheet to "${title}"`);
+          }}
+          onDeleteNotebook={async (id) => {
+            await api.deleteNotebook(id);
+            await refreshNotebooks(id === activeNbId ? undefined : activeNbId || undefined);
+            showToast('Deleted sheet.');
+          }}
+          onJoinByCode={async (code) => {
+            const res = await api.joinNotebook(code);
+            await refreshNotebooks(res.notebookId);
+            setViewMode('editor');
+            showToast(`Joined "${res.title}"!`);
+          }}
+          onOpenKeybinds={() => setShowKeybinds(true)}
+          onOpenStorage={() => setShowStorage(true)}
+          onLogout={handleLogout}
+          onToast={showToast}
+        />
+      ) : (
+        <>
+          <input
+            ref={fileInputRef}
+            type="file"
+            multiple
+            className="ab-hidden"
+            onChange={(e) => {
+              if (e.target.files) {
+                Array.from(e.target.files).forEach((f) => ingestFile(f));
+                e.target.value = '';
+              }
+            }}
+          />
+          <input
+            ref={pdfInputRef}
+            type="file"
+            accept="application/pdf"
+            className="ab-hidden"
+            onChange={(e) => {
+              if (e.target.files?.[0]) {
+                ingestFile(e.target.files[0]);
+                e.target.value = '';
+              }
+            }}
+          />
 
-      <header className="ab-topbar">
-        <div className="ab-topbar__left">
-          <div className="ab-topbar__brand">
-            <Atom size={17} />
-          </div>
-          <select
-            aria-label="Select Notebook"
-            value={activeNbId || ''}
-            onChange={(e) => setActiveNbId(e.target.value)}
-            className="ab-topbar__select"
-          >
-            {notebooks.map((nb) => (
-              <option key={nb.id} value={nb.id}>
-                {nb.title}
-              </option>
-            ))}
-          </select>
-          <button
-            onClick={() => setShowDocModal('manage')}
-            title="Rename or Manage Sheets"
-            aria-label="Rename or Manage Sheets"
-            className="ab-btn ab-btn--secondary ab-btn--icon"
-          >
-            <Edit3 size={14} />
-          </button>
-          <button
-            onClick={() => setShowDocModal('create')}
-            title="New Document / Sheet"
-            aria-label="New Notebook"
-            className="ab-btn ab-btn--secondary ab-btn--icon"
-          >
-            <Plus size={15} />
-          </button>
+          <header className="ab-topbar">
+            <div className="ab-topbar__left">
+              {!user.isGuest ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    refreshNotebooks(activeNbId || undefined).catch(() => {});
+                    setViewMode('dashboard');
+                  }}
+                  title="Back to Sheets Dashboard"
+                  aria-label="Back to Sheets Dashboard"
+                  className="ab-btn ab-btn--secondary ab-btn--sm"
+                  style={{ padding: '4px 8px', gap: 5, flexShrink: 0 }}
+                >
+                  <LayoutGrid size={14} color="#38bdf8" />
+                  <span className="ab-hide-mobile">Sheets</span>
+                </button>
+              ) : (
+                <div className="ab-topbar__brand" title="Guest Viewer">
+                  <Atom size={17} />
+                </div>
+              )}
+              {user.isGuest ? (
+                <div className="ab-row" style={{ gap: 6, minWidth: 0 }}>
+                  <span className="ab-truncate" style={{ fontSize: 13, fontWeight: 700, maxWidth: 180 }}>
+                    {doc?.title || 'Shared Sheet'}
+                  </span>
+                  <span className="ab-badge ab-badge--emerald" style={{ fontSize: 10 }}>
+                    Guest ({role})
+                  </span>
+                </div>
+              ) : (
+                <>
+                  <select
+                    aria-label="Select Notebook"
+                    value={activeNbId || ''}
+                    onChange={(e) => setActiveNbId(e.target.value)}
+                    className="ab-topbar__select"
+                  >
+                    {notebooks.map((nb) => (
+                      <option key={nb.id} value={nb.id}>
+                        {nb.title}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    onClick={() => setShowDocModal('manage')}
+                    title="Rename or Manage Sheets"
+                    aria-label="Rename or Manage Sheets"
+                    className="ab-btn ab-btn--secondary ab-btn--icon"
+                  >
+                    <Edit3 size={14} />
+                  </button>
+                  <button
+                    onClick={() => setShowDocModal('create')}
+                    title="New Document / Sheet"
+                    aria-label="New Notebook"
+                    className="ab-btn ab-btn--secondary ab-btn--icon"
+                  >
+                    <Plus size={15} />
+                  </button>
+                </>
+              )}
 
           <div className="ab-topbar__divider ab-hide-mobile" />
 
@@ -1378,11 +1511,14 @@ export default function AxiomBoardApp() {
                 />
               )}
 
-              {toast && <div className="ab-toast">{toast}</div>}
             </div>
           </>
         )}
       </main>
+        </>
+      )}
+
+      {toast && <div className="ab-toast">{toast}</div>}
 
       {showMathModal && doc && (
         <MathEditorModal
@@ -1698,10 +1834,14 @@ export default function AxiomBoardApp() {
           initialTab={showDocModal}
           activeNotebookId={activeNbId}
           notebooks={notebooks}
-          onSelectNotebook={(id) => setActiveNbId(id)}
+          onSelectNotebook={(id) => {
+            setActiveNbId(id);
+            setViewMode('editor');
+          }}
           onCreateNotebook={async (opts) => {
             const res = await api.createNotebook(opts.title, opts);
             await refreshNotebooks(res.notebook.id);
+            setViewMode('editor');
             showToast(`Created "${res.notebook.title}"!`);
           }}
           onRenameNotebook={async (id, title) => {

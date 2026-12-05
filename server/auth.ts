@@ -42,8 +42,89 @@ export function createSession(userId: string, device = 'Web Browser'): string {
   return token;
 }
 
-export function getUserByToken(token: string | undefined): (Omit<DbUser, 'password_hash'> & { device: string }) | null {
+const guestSessions = new Map<
+  string,
+  {
+    id: string;
+    notebookId: string;
+    displayName: string;
+    color: string;
+    device: string;
+    expiresAt: number;
+  }
+>();
+
+export function createGuestSession(notebookId: string, displayName = 'Guest', device = 'Web Browser'): {
+  token: string;
+  user: {
+    id: string;
+    username: string;
+    email: string;
+    display_name: string;
+    color: string;
+    storage_dir: null;
+    created_at: number;
+    device: string;
+    isGuest: true;
+    guestNotebookId: string;
+  };
+} {
+  const token = `guest_${crypto.randomBytes(24).toString('hex')}`;
+  const id = `guest-${crypto.randomBytes(6).toString('hex')}`;
+  const color = randomColor();
+  const now = Date.now();
+  const cleanName = displayName.trim().slice(0, 32) || 'Guest';
+  guestSessions.set(token, {
+    id,
+    notebookId,
+    displayName: cleanName,
+    color,
+    device,
+    expiresAt: now + 1000 * 60 * 60 * 24, // 24h
+  });
+  return {
+    token,
+    user: {
+      id,
+      username: 'guest',
+      email: '',
+      display_name: cleanName,
+      color,
+      storage_dir: null,
+      created_at: now,
+      device,
+      isGuest: true,
+      guestNotebookId: notebookId,
+    },
+  };
+}
+
+export function getUserByToken(
+  token: string | undefined
+): (Omit<DbUser, 'password_hash'> & { device: string; isGuest?: boolean; guestNotebookId?: string }) | null {
   if (!token) return null;
+
+  if (token.startsWith('guest_')) {
+    const g = guestSessions.get(token);
+    if (!g) return null;
+    if (g.expiresAt < Date.now()) {
+      guestSessions.delete(token);
+      return null;
+    }
+    return {
+      id: g.id,
+      username: 'guest',
+      email: '',
+      display_name: g.displayName,
+      color: g.color,
+      storage_dir: null,
+      created_at: g.expiresAt - 1000 * 60 * 60 * 24,
+      device: g.device,
+      isGuest: true,
+      guestNotebookId: g.notebookId,
+    };
+  }
+
   const row = db
     .prepare(
       `SELECT u.id, u.username, u.email, u.display_name, u.color, u.storage_dir, u.created_at, s.device, s.expires_at
@@ -78,6 +159,8 @@ export interface AuthedRequest extends Request {
     displayName: string;
     color: string;
     device: string;
+    isGuest?: boolean;
+    guestNotebookId?: string;
   };
   token?: string;
 }
@@ -97,6 +180,8 @@ export function authMiddleware(req: AuthedRequest, res: Response, next: NextFunc
     displayName: user.display_name,
     color: user.color,
     device: user.device,
+    isGuest: user.isGuest,
+    guestNotebookId: user.guestNotebookId,
   };
   req.token = token;
   next();

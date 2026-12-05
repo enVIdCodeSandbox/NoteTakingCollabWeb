@@ -110,6 +110,27 @@ export const api = {
 
   logout: () => request<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),
 
+  inspectPublicShare: (notebookId?: string, shareCode?: string) => {
+    const qs = new URLSearchParams();
+    if (notebookId) qs.set('notebook', notebookId);
+    if (shareCode) qs.set('code', shareCode);
+    return request<{
+      notebookId: string;
+      title: string;
+      ownerName: string;
+      shareRole: ShareLinkRole;
+    }>(`/api/public/share?${qs.toString()}`);
+  },
+
+  joinAsGuest: (payload: { notebookId?: string; shareCode?: string; displayName?: string }) =>
+    request<{ token: string; user: UserProfile; notebookId: string; shareRole: ShareLinkRole }>(
+      '/api/auth/guest',
+      {
+        method: 'POST',
+        body: JSON.stringify({ ...payload, device: detectDeviceLabel() }),
+      }
+    ),
+
   getUserState: () => request<UserWorkspaceState>('/api/user/state'),
 
   saveUserState: (payload: { activeNotebookId?: string; notebookId?: string } & Partial<UserNotebookViewState>) =>

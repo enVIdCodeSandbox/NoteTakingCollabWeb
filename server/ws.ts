@@ -99,7 +99,14 @@ export function setupWebSocket(server: HttpServer) {
     }
 
     let role: Role | null = null;
-    if (nb.owner_id === user.id) {
+    if (user.isGuest) {
+      if (
+        user.guestNotebookId === notebookId &&
+        (nb.share_role === 'editor' || nb.share_role === 'commenter' || nb.share_role === 'viewer')
+      ) {
+        role = nb.share_role;
+      }
+    } else if (nb.owner_id === user.id) {
       role = 'owner';
     } else {
       const collab = db
