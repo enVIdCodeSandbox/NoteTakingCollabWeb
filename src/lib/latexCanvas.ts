@@ -1,4 +1,5 @@
 import type { MathObject } from '../types/canvas';
+import { splitTopLevelLatexLines } from './latex';
 import { parseLatexToNodes, type LatexSlotNode } from './latexSlots';
 
 const UNICODE_REPLACEMENTS: [RegExp, string][] = [
@@ -343,6 +344,26 @@ function measureNodes(ctx: CanvasRenderingContext2D, nodes: LatexSlotNode[], fon
   };
 }
 
+function measureMultilineMath(ctx: CanvasRenderingContext2D, latex: string, fontSize: number) {
+  const rawLines = splitTopLevelLatexLines(latex || '');
+  const lines = rawLines.length > 0 ? rawLines : [''];
+  const boxes = lines.map((line) => measureNodes(ctx, parseLatexToNodes(line.trim()), fontSize));
+  const lineGap = fontSize * 0.42;
+  const w = Math.max(...boxes.map((b) => b.w), 12);
+  const h = boxes.reduce((acc, b) => acc + b.h, 0) + lineGap * Math.max(0, boxes.length - 1);
+  return {
+    w,
+    h,
+    draw: (c: CanvasRenderingContext2D, centerX: number, yTop: number) => {
+      let curY = yTop;
+      for (const b of boxes) {
+        b.draw(c, centerX - b.w * 0.5, curY);
+        curY += b.h + lineGap;
+      }
+    },
+  };
+}
+
 /**
  * Draws a formatted mathematical formula (fractions, exponents, subscripts, matrices,
  * integrals, radicals, Greek & physics symbols) directly to Canvas 2D without external fonts.
@@ -365,10 +386,10 @@ export function drawFormattedMathToCtx(ctx: CanvasRenderingContext2D, obj: MathO
   const maxH = Math.max(24, obj.height - innerPadY * 2);
 
   let fontSize = Math.min(28, Math.max(13, obj.fontSize || 20));
-  let measured = measureNodes(ctx, parseLatexToNodes(obj.latex), fontSize);
+  let measured = measureMultilineMath(ctx, obj.latex, fontSize);
   while ((measured.w > maxW || measured.h > maxH) && fontSize > 10) {
     fontSize = Math.max(10, fontSize - 1.5);
-    measured = measureNodes(ctx, parseLatexToNodes(obj.latex), fontSize);
+    measured = measureMultilineMath(ctx, obj.latex, fontSize);
   }
 
   ctx.beginPath();
@@ -376,9 +397,9 @@ export function drawFormattedMathToCtx(ctx: CanvasRenderingContext2D, obj: MathO
   ctx.clip();
 
   ctx.fillStyle = obj.color || '#f1f5f9';
-  const startX = obj.x + Math.max(innerPadX, (obj.width - measured.w) * 0.5);
+  const centerX = obj.x + obj.width * 0.5;
   const startY = obj.y + Math.max(innerPadY, (obj.height - measured.h) * 0.5);
-  measured.draw(ctx, startX, startY);
+  measured.draw(ctx, centerX, startY);
 
   ctx.restore();
 }

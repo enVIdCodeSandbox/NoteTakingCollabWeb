@@ -35,6 +35,7 @@ import {
 import {
   DESMOS_SPECIAL_SYMBOLS,
   renderLatexToHtml,
+  splitTopLevelLatexLines,
 } from '../lib/latex';
 import { eraseStrokesPartial } from '../lib/eraser';
 import { interpretHumanMath } from '../lib/mathInterpreter';
@@ -112,6 +113,51 @@ function pointInPolygon(pt: { x: number; y: number }, poly: { x: number; y: numb
     if (intersect) inside = !inside;
   }
   return inside;
+}
+
+function AutoSizedMathPreview({
+  obj,
+  readOnly,
+  onAutoResize,
+}: {
+  obj: MathObject;
+  readOnly: boolean;
+  onAutoResize: (nextW: number, nextH: number) => void;
+}) {
+  const ref = useRef<HTMLDivElement | null>(null);
+  const lastAppliedKeyRef = useRef('');
+
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || readOnly) return;
+    const raf = requestAnimationFrame(() => {
+      if (!ref.current) return;
+      const katexEl = (ref.current.querySelector('.katex') as HTMLElement | null) || ref.current;
+      const contentW = Math.max(ref.current.scrollWidth, katexEl.scrollWidth);
+      const contentH = Math.max(ref.current.scrollHeight, katexEl.scrollHeight);
+      const neededW = Math.max(260, Math.min(960, Math.ceil(contentW + 40)));
+      const neededH = Math.max(84, Math.ceil(contentH + 28));
+      const key = `${obj.id}:${obj.latex}:${obj.fontSize}:${neededW}x${neededH}`;
+      if (lastAppliedKeyRef.current === key) return;
+      const needsGrow = neededW > obj.width + 2 || neededH > obj.height + 2;
+      const lineCount = splitTopLevelLatexLines(obj.latex || '').length;
+      const needsTighten = lineCount > 1 && Math.abs(neededH - obj.height) > 10;
+      if (needsGrow || needsTighten) {
+        lastAppliedKeyRef.current = key;
+        onAutoResize(Math.max(obj.width, neededW), neededH);
+      }
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [obj.id, obj.latex, obj.fontSize, obj.width, obj.height, obj.displayMode, readOnly, onAutoResize]);
+
+  return (
+    <div
+      ref={ref}
+      dangerouslySetInnerHTML={{
+        __html: renderLatexToHtml(obj.latex || String.raw`\text{Double-click to type math...}`, obj.displayMode).html,
+      }}
+    />
+  );
 }
 
 export function CanvasViewport({
@@ -1497,7 +1543,16 @@ export function CanvasViewport({
                           latex={obj.latex}
                           color={obj.color}
                           fontSize={obj.fontSize}
-                          onChange={(nextLatex) => onUpsertObject({ ...obj, latex: nextLatex })}
+                          onChange={(nextLatex) => {
+                            const lineCount = Math.max(1, splitTopLevelLatexLines(nextLatex).length);
+                            const autoH = Math.max(96, 40 + lineCount * Math.max(36, obj.fontSize * 1.75));
+                            const clamped = clampRectToPagedBounds(doc, obj.x, obj.y, obj.width, autoH);
+                            onUpsertObject({
+                              ...obj,
+                              latex: nextLatex,
+                              height: Math.max(obj.height, clamped.height),
+                            });
+                          }}
                           onDone={() => {
                             setEditingMathId(null);
                             setShowInlineSymPad(false);
@@ -1548,9 +1603,17 @@ export function CanvasViewport({
                       </div>
                     ) : (
                       <>
-                        <div
-                          dangerouslySetInnerHTML={{
-                            __html: renderLatexToHtml(obj.latex || String.raw`\text{Double-click to type math...}`, obj.displayMode).html,
+                        <AutoSizedMathPreview
+                          obj={obj}
+                          readOnly={readOnly}
+                          onAutoResize={(nextW, nextH) => {
+                            const clamped = clampRectToPagedBounds(doc, obj.x, obj.y, nextW, nextH);
+                            maybeExpandPages(clamped.y + clamped.height);
+                            onUpsertObject({
+                              ...obj,
+                              width: clamped.width,
+                              height: clamped.height,
+                            });
                           }}
                         />
                         <button

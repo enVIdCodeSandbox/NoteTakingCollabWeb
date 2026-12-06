@@ -650,6 +650,10 @@ button {
       overflow-x: clip;
     }
 
+    .katex-display {
+      margin: 0.12em 0;
+    }
+
     &-edit {
       position: absolute;
       top: 6px;

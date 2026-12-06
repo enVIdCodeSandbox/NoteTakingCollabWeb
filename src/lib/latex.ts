@@ -381,12 +381,77 @@ export function formatDesmosInput(raw: string, cursorPos: number): { value: stri
   return { value: expandedBefore + after, cursor: expandedBefore.length };
 }
 
+/**
+ * Splits multi-line LaTeX on newlines or top-level `\\` (outside braces and \begin{...}...\end{...}).
+ */
+export function splitTopLevelLatexLines(raw: string): string[] {
+  const src = raw || '';
+  const trimmed = src.trim();
+  // Unwrap outer \begin{gathered}...\end{gathered} or \begin{aligned}...\end{aligned} if whole expression is wrapped
+  const envMatch = trimmed.match(/^\\begin\{(gathered|aligned|gather\*?|align\*?)\}([\s\S]*)\\end\{\1\}$/);
+  const body = envMatch ? envMatch[2] : src;
+
+  const lines: string[] = [];
+  let cur = '';
+  let braceDepth = 0;
+  let envDepth = 0;
+
+  for (let i = 0; i < body.length; i++) {
+    const ch = body[i];
+    if (ch === '{' && body[i - 1] !== '\\') {
+      braceDepth++;
+      cur += ch;
+      continue;
+    }
+    if (ch === '}' && body[i - 1] !== '\\') {
+      braceDepth = Math.max(0, braceDepth - 1);
+      cur += ch;
+      continue;
+    }
+    if (body.startsWith('\\begin{', i)) {
+      envDepth++;
+      cur += '\\begin{';
+      i += 6;
+      continue;
+    }
+    if (body.startsWith('\\end{', i)) {
+      envDepth = Math.max(0, envDepth - 1);
+      cur += '\\end{';
+      i += 4;
+      continue;
+    }
+    if (braceDepth === 0 && envDepth === 0) {
+      if (ch === '\n') {
+        lines.push(cur);
+        cur = '';
+        continue;
+      }
+      if (ch === '\\' && body[i + 1] === '\\') {
+        // Skip optional spacing bracket like \\[0.35em]
+        i += 2;
+        if (body[i] === '[') {
+          const closeIdx = body.indexOf(']', i);
+          if (closeIdx !== -1) i = closeIdx + 1;
+        }
+        i--; // compensate for loop i++
+        lines.push(cur);
+        cur = '';
+        continue;
+      }
+    }
+    cur += ch;
+  }
+  lines.push(cur);
+  return lines;
+}
+
 export function renderLatexToHtml(latex: string, displayMode = true): { html: string; error?: string } {
   try {
     let source = latex || String.raw`\text{Empty}`;
-    if (source.includes('\n') && !/\\begin\{/.test(source)) {
-      const lines = source.split('\n').map((l) => l.trim() || String.raw`\text{ }`);
-      source = `\\begin{gathered} ${lines.join(' \\\\ ')} \\end{gathered}`;
+    const lines = splitTopLevelLatexLines(source);
+    if (lines.length > 1 && !/^\s*\\begin\{/.test(source)) {
+      const cleaned = lines.map((l) => l.trim() || String.raw`\text{ }`);
+      source = `\\begin{gathered} ${cleaned.join(' \\\\[0.35em] ')} \\end{gathered}`;
     }
     const html = katex.renderToString(source, {
       displayMode,
