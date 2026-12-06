@@ -19,6 +19,8 @@ interface KeybindsModalProps {
   onChangeKeybinds: (next: KeybindMap) => void;
   stylusBindings?: StylusButtonMap;
   onChangeStylusBindings?: (next: StylusButtonMap) => void;
+  doubleClickEquation?: boolean;
+  onChangeDoubleClickEquation?: (enabled: boolean) => void;
   onClose: () => void;
 }
 
@@ -35,6 +37,8 @@ export function KeybindsModal({
   onChangeKeybinds,
   stylusBindings,
   onChangeStylusBindings,
+  doubleClickEquation = true,
+  onChangeDoubleClickEquation,
   onClose,
 }: KeybindsModalProps) {
   const [search, setSearch] = useState('');
@@ -198,6 +202,24 @@ export function KeybindsModal({
             )}
           </div>
 
+          {onChangeDoubleClickEquation && (
+            <div className="ab-card-box" style={{ marginTop: 12 }}>
+              <div className="ab-row ab-row--between">
+                <label className="ab-row" style={{ gap: 8, cursor: 'pointer' }}>
+                  <input
+                    type="checkbox"
+                    checked={doubleClickEquation}
+                    onChange={(e) => onChangeDoubleClickEquation(e.target.checked)}
+                  />
+                  <strong style={{ fontSize: 13 }}>Double-click empty canvas to insert equation</strong>
+                </label>
+                <span className="ab-muted" style={{ fontSize: 11 }}>
+                  Double-clicking existing math or text boxes still edits them.
+                </span>
+              </div>
+            </div>
+          )}
+
           {stylusBindings && onChangeStylusBindings && (
             <div className="ab-card-box" style={{ marginTop: 12 }}>
               <div className="ab-row ab-row--between">
@@ -247,6 +269,7 @@ export function KeybindsModal({
               setNotice('All keybinds reset to defaults.');
               onChangeKeybinds(getDefaultKeybinds());
               onChangeStylusBindings?.(getDefaultStylusBindings());
+              onChangeDoubleClickEquation?.(true);
             }}
             className="ab-btn ab-btn--secondary"
           >

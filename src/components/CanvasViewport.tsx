@@ -50,6 +50,7 @@ interface CanvasViewportProps {
   tool: ToolType;
   eraserMode?: EraserMode;
   stylusBindings?: StylusButtonMap;
+  doubleClickEquation?: boolean;
   onEffectiveToolChange?: (effectiveTool: ToolType) => void;
   autoFocusMathTrigger?: { id: string; nonce: number } | null;
   color: string;
@@ -120,6 +121,7 @@ export function CanvasViewport({
   tool,
   eraserMode = 'partial',
   stylusBindings,
+  doubleClickEquation = true,
   onEffectiveToolChange,
   autoFocusMathTrigger,
   color,
@@ -1220,6 +1222,8 @@ export function CanvasViewport({
       }
       return;
     }
+
+    if (!doubleClickEquation) return;
 
     if (doc.mode === 'paged' && !isPointInsidePagedArea(doc, rawWorldPt)) {
       onBlockedOutsidePage?.();

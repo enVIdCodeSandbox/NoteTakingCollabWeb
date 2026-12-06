@@ -164,7 +164,18 @@ export default function AxiomBoardApp() {
       return getDefaultStylusBindings();
     }
   });
+  const [doubleClickEquation, setDoubleClickEquation] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return true;
+    try {
+      const cached = localStorage.getItem('axiomboard_dblclick_equation');
+      return cached === null ? true : cached === 'true';
+    } catch {
+      return true;
+    }
+  });
   const [toast, setToast] = useState('');
+
+  const canvasWrapRef = useRef<HTMLDivElement | null>(null);
 
   const collabRef = useRef<CollabClient | null>(null);
   const liveSimStates = useRef<Map<string, any>>(new Map());
@@ -521,6 +532,21 @@ export default function AxiomBoardApp() {
     });
   }, [doc]);
 
+  const zoomByFactor = useCallback((factor: number) => {
+    const el = canvasWrapRef.current;
+    const cx = el ? el.clientWidth / 2 : typeof window !== 'undefined' ? window.innerWidth / 2 : 640;
+    const cy = el ? el.clientHeight / 2 : typeof window !== 'undefined' ? window.innerHeight / 2 : 400;
+    setViewport((v) => {
+      const nextZoom = Math.max(0.2, Math.min(4, v.zoom * factor));
+      const ratio = nextZoom / v.zoom;
+      return {
+        zoom: nextZoom,
+        x: cx - (cx - v.x) * ratio,
+        y: cy - (cy - v.y) * ratio,
+      };
+    });
+  }, []);
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -609,10 +635,10 @@ export default function AxiomBoardApp() {
           setShowKeybinds(true);
           break;
         case 'action.zoomIn':
-          setViewport((v) => ({ ...v, zoom: Math.min(4, v.zoom * 1.15) }));
+          zoomByFactor(1.15);
           break;
         case 'action.zoomOut':
-          setViewport((v) => ({ ...v, zoom: Math.max(0.2, v.zoom * 0.85) }));
+          zoomByFactor(0.85);
           break;
         case 'action.zoomReset':
           setViewport({ x: 100, y: 80, zoom: 1 });
@@ -646,6 +672,7 @@ export default function AxiomBoardApp() {
     showExport,
     showShare,
     showStorage,
+    zoomByFactor,
   ]);
 
   const jumpToPage = (pageNum: number) => {
@@ -932,6 +959,13 @@ export default function AxiomBoardApp() {
     } catch {}
   };
 
+  const handleUpdateDoubleClickEquation = (enabled: boolean) => {
+    setDoubleClickEquation(enabled);
+    try {
+      localStorage.setItem('axiomboard_dblclick_equation', String(enabled));
+    } catch {}
+  };
+
   const insertInlineEquationBox = () => {
     if (!doc) return;
     const pos = findNonOverlappingPos(420, 96);
@@ -1172,7 +1206,7 @@ export default function AxiomBoardApp() {
           <div className="ab-topbar__center">
             <div className="ab-topbar__pill">
               <button
-                onClick={() => setViewport((v) => ({ ...v, zoom: Math.max(0.2, v.zoom * 0.85) }))}
+                onClick={() => zoomByFactor(0.85)}
                 className="ab-btn ab-btn--ghost"
                 style={{ padding: 2, minHeight: 'auto' }}
                 aria-label="Zoom Out"
@@ -1183,7 +1217,7 @@ export default function AxiomBoardApp() {
                 {Math.round(viewport.zoom * 100)}%
               </span>
               <button
-                onClick={() => setViewport((v) => ({ ...v, zoom: Math.min(4, v.zoom * 1.15) }))}
+                onClick={() => zoomByFactor(1.15)}
                 className="ab-btn ab-btn--ghost"
                 style={{ padding: 2, minHeight: 'auto' }}
                 aria-label="Zoom In"
@@ -1353,7 +1387,7 @@ export default function AxiomBoardApp() {
       <main className="ab-workspace">
         {doc && (
           <>
-            <div className="ab-canvas-wrap">
+            <div className="ab-canvas-wrap" ref={canvasWrapRef}>
               <CanvasViewport
               doc={doc}
               viewport={viewport}
@@ -1361,6 +1395,7 @@ export default function AxiomBoardApp() {
               tool={tool}
               eraserMode={eraserMode}
               stylusBindings={stylusBindings}
+              doubleClickEquation={doubleClickEquation}
               onEffectiveToolChange={setEffectiveTool}
               autoFocusMathTrigger={autoFocusMathTrigger}
               color={color}
@@ -1825,6 +1860,8 @@ export default function AxiomBoardApp() {
           onChangeKeybinds={handleUpdateKeybinds}
           stylusBindings={stylusBindings}
           onChangeStylusBindings={handleUpdateStylusBindings}
+          doubleClickEquation={doubleClickEquation}
+          onChangeDoubleClickEquation={handleUpdateDoubleClickEquation}
           onClose={() => setShowKeybinds(false)}
         />
       )}
