@@ -124,20 +124,21 @@ export function drawPaperBackground(
   width: number,
   height: number,
   doc: NotebookDocument,
-  vp: Viewport
+  vp: Viewport,
+  showPageGuides = true
 ) {
   const { bg, line, accent } = getTemplateColors(doc.template);
   ctx.fillStyle = bg;
   ctx.fillRect(0, 0, width, height);
 
   if (doc.template === 'dark-blank' || doc.template === 'light-blank') {
-    if (doc.mode === 'paged') drawVisiblePages(ctx, width, height, doc, vp);
+    if (doc.mode === 'paged' && showPageGuides) drawVisiblePages(ctx, width, height, doc, vp);
     return;
   }
 
   const gridSize = 32 * vp.zoom;
   if (gridSize < 6) {
-    if (doc.mode === 'paged') drawVisiblePages(ctx, width, height, doc, vp);
+    if (doc.mode === 'paged' && showPageGuides) drawVisiblePages(ctx, width, height, doc, vp);
     return;
   }
 
@@ -204,7 +205,7 @@ export function drawPaperBackground(
   }
   ctx.restore();
 
-  if (doc.mode === 'paged') {
+  if (doc.mode === 'paged' && showPageGuides) {
     drawVisiblePages(ctx, width, height, doc, vp);
   }
 }

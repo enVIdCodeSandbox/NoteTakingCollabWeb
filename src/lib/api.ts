@@ -8,16 +8,62 @@ import type {
 } from '../types/canvas';
 
 const TOKEN_KEY = 'axiomboard_token';
+const TOKEN_MAX_AGE_SEC = 60 * 60 * 24 * 90;
+
+export class ApiError extends Error {
+  status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+  }
+}
+
+function readTokenCookie(): string | null {
+  if (typeof document === 'undefined') return null;
+  const parts = document.cookie.split(';');
+  for (const part of parts) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    if (part.slice(0, idx).trim() === TOKEN_KEY) {
+      try {
+        return decodeURIComponent(part.slice(idx + 1).trim()) || null;
+      } catch {
+        return part.slice(idx + 1).trim() || null;
+      }
+    }
+  }
+  return null;
+}
 
 export function getStoredToken(): string | null {
   if (typeof window === 'undefined') return null;
-  return localStorage.getItem(TOKEN_KEY);
+  try {
+    const fromLs = localStorage.getItem(TOKEN_KEY);
+    if (fromLs) return fromLs;
+  } catch {}
+  const fromCookie = readTokenCookie();
+  if (fromCookie) {
+    try {
+      localStorage.setItem(TOKEN_KEY, fromCookie);
+    } catch {}
+  }
+  return fromCookie;
 }
 
 export function setStoredToken(token: string | null) {
   if (typeof window === 'undefined') return;
-  if (token) localStorage.setItem(TOKEN_KEY, token);
-  else localStorage.removeItem(TOKEN_KEY);
+  try {
+    if (token) localStorage.setItem(TOKEN_KEY, token);
+    else localStorage.removeItem(TOKEN_KEY);
+  } catch {}
+  if (typeof document !== 'undefined') {
+    if (token) {
+      document.cookie = `${TOKEN_KEY}=${encodeURIComponent(token)}; Path=/; Max-Age=${TOKEN_MAX_AGE_SEC}; SameSite=Lax`;
+    } else {
+      document.cookie = `${TOKEN_KEY}=; Path=/; Max-Age=0; SameSite=Lax`;
+    }
+  }
 }
 
 export function detectDeviceLabel(): string {
@@ -38,10 +84,10 @@ async function request<T>(path: string, opts: RequestInit = {}): Promise<T> {
   };
   if (token) headers['Authorization'] = `Bearer ${token}`;
 
-  const res = await fetch(path, { ...opts, headers });
+  const res = await fetch(path, { ...opts, headers, credentials: 'same-origin' });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error(data.error || `Request failed (${res.status})`);
+    throw new ApiError(data.error || `Request failed (${res.status})`, res.status);
   }
   return data as T;
 }

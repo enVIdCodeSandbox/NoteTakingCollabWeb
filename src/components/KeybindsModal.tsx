@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useEffect, useMemo, useState } from 'react';
-import { Keyboard, RotateCcw, Search, X } from 'lucide-react';
+import { RotateCcw, Search, Settings, X } from 'lucide-react';
 import {
   getDefaultKeybinds,
   getDefaultStylusBindings,
@@ -93,12 +93,11 @@ export function KeybindsModal({
         <div className="ab-modal__header">
           <div>
             <div className="ab-row">
-              <Keyboard size={18} color="#38bdf8" />
-              <h2>Keyboard Shortcuts &amp; Keybinds</h2>
+              <Settings size={18} color="#38bdf8" />
+              <h2>Settings &amp; Keyboard Shortcuts</h2>
             </div>
             <p>
-              Click any shortcut pill and press a new key or combo (e.g. <code>L</code>, <code>Ctrl+K</code>,{' '}
-              <code>Shift+M</code>). Changes save automatically to your account.
+              Configure canvas behavior, stylus buttons, and keyboard shortcuts. Changes save automatically.
             </p>
           </div>
           <button onClick={onClose} className="ab-btn ab-btn--ghost ab-btn--icon">
@@ -107,6 +106,25 @@ export function KeybindsModal({
         </div>
 
         <div className="ab-modal__body">
+          {onChangeDoubleClickEquation && (
+            <div className="ab-card-box" style={{ marginBottom: 12, borderColor: 'rgba(56, 189, 248, 0.35)' }}>
+              <div className="ab-row ab-row--between ab-row--wrap" style={{ gap: 8 }}>
+                <label className="ab-row" style={{ gap: 9, cursor: 'pointer' }}>
+                  <input
+                    type="checkbox"
+                    checked={doubleClickEquation}
+                    onChange={(e) => onChangeDoubleClickEquation(e.target.checked)}
+                    style={{ width: 16, height: 16, accentColor: '#38bdf8', cursor: 'pointer' }}
+                  />
+                  <strong style={{ fontSize: 13.5 }}>Double-click empty canvas to insert equation</strong>
+                </label>
+                <span className="ab-muted" style={{ fontSize: 11.5 }}>
+                  Double-clicking existing math or text boxes still edits them.
+                </span>
+              </div>
+            </div>
+          )}
+
           <div className="ab-row ab-row--between ab-row--wrap" style={{ gap: 10 }}>
             <div className="ab-keybinds-search">
               <Search size={14} color="#94a3b8" />
@@ -201,24 +219,6 @@ export function KeybindsModal({
               </div>
             )}
           </div>
-
-          {onChangeDoubleClickEquation && (
-            <div className="ab-card-box" style={{ marginTop: 12 }}>
-              <div className="ab-row ab-row--between">
-                <label className="ab-row" style={{ gap: 8, cursor: 'pointer' }}>
-                  <input
-                    type="checkbox"
-                    checked={doubleClickEquation}
-                    onChange={(e) => onChangeDoubleClickEquation(e.target.checked)}
-                  />
-                  <strong style={{ fontSize: 13 }}>Double-click empty canvas to insert equation</strong>
-                </label>
-                <span className="ab-muted" style={{ fontSize: 11 }}>
-                  Double-clicking existing math or text boxes still edits them.
-                </span>
-              </div>
-            </div>
-          )}
 
           {stylusBindings && onChangeStylusBindings && (
             <div className="ab-card-box" style={{ marginTop: 12 }}>

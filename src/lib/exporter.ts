@@ -44,6 +44,31 @@ function loadImage(src: string): Promise<HTMLImageElement | null> {
   });
 }
 
+function hexToRgbTuple(hex: string): [number, number, number] {
+  const clean = hex.replace('#', '');
+  if (clean.length === 3) {
+    const r = parseInt(clean[0] + clean[0], 16);
+    const g = parseInt(clean[1] + clean[1], 16);
+    const b = parseInt(clean[2] + clean[2], 16);
+    return [r || 11, g || 17, b || 32];
+  }
+  if (clean.length >= 6) {
+    const r = parseInt(clean.slice(0, 2), 16);
+    const g = parseInt(clean.slice(2, 4), 16);
+    const b = parseInt(clean.slice(4, 6), 16);
+    return [Number.isFinite(r) ? r : 11, Number.isFinite(g) ? g : 17, Number.isFinite(b) ? b : 32];
+  }
+  return [11, 17, 32];
+}
+
+function fillPdfPageBg(pdf: jsPDF, doc: NotebookDocument, includeBg: boolean, pageWIn: number, pageHIn: number) {
+  if (!includeBg) return;
+  const { bg } = getTemplateColors(doc.template);
+  const [r, g, b] = hexToRgbTuple(bg);
+  pdf.setFillColor(r, g, b);
+  pdf.rect(0, 0, pageWIn, pageHIn, 'F');
+}
+
 /**
  * Renders the entire notebook (background, strokes, images, text, LaTeX equations,
  * and either paused or live-stepped simulation canvases) into a target 2D canvas.
@@ -56,7 +81,8 @@ async function compositeDocumentToCanvas(
   simStates: Map<string, any>,
   imageCache: Map<string, HTMLImageElement | null>,
   graphTimeSec = 0,
-  ephemeralDesmosSnapshots?: Record<string, string>
+  ephemeralDesmosSnapshots?: Record<string, string>,
+  showPageGuides = true
 ) {
   const bounds = getDocumentBounds(doc);
   const worldW = Math.max(400, bounds.maxX - bounds.minX);
@@ -72,11 +98,18 @@ async function compositeDocumentToCanvas(
   ctx.clearRect(0, 0, canvas.width, canvas.height);
 
   if (includeBg) {
-    drawPaperBackground(ctx, canvas.width, canvas.height, doc, {
-      x: -bounds.minX * scale,
-      y: -bounds.minY * scale,
-      zoom: scale,
-    });
+    drawPaperBackground(
+      ctx,
+      canvas.width,
+      canvas.height,
+      doc,
+      {
+        x: -bounds.minX * scale,
+        y: -bounds.minY * scale,
+        zoom: scale,
+      },
+      showPageGuides
+    );
   }
 
   ctx.scale(scale, scale);
@@ -561,15 +594,17 @@ ${texts}
   const canvas = document.createElement('canvas');
   const simStates = new Map<string, any>(options.liveSimStates || []);
   const imgCache = new Map<string, HTMLImageElement | null>();
+  const isInfinitePdf = format === 'pdf' && !seamless && doc.mode !== 'paged';
   await compositeDocumentToCanvas(
     exportDoc,
     canvas,
     scale,
-    includeBg,
+    isInfinitePdf ? false : includeBg,
     simStates,
     imgCache,
     0,
-    options.ephemeralDesmosSnapshots
+    options.ephemeralDesmosSnapshots,
+    format !== 'pdf'
   );
 
   if (format === 'pdf') {
@@ -582,24 +617,23 @@ ${texts}
         unit: 'in',
         format: [wIn, hIn],
       });
+      fillPdfPageBg(pdf, doc, includeBg, wIn, hIn);
       pdf.addImage(canvas.toDataURL('image/png'), 'PNG', 0, 0, wIn, hIn);
       pdf.save(`${safeTitle}.pdf`);
       return;
     }
 
-    // Standard multi-page PDF with exact chosen physical page size (8.5x11 default) & borders/separators
+    // Full-bleed edge-to-edge multi-page PDF without white margin borders
     const orient = pageWidthIn >= pageHeightIn ? 'l' : 'p';
     const pdf = new jsPDF({
       orientation: orient,
       unit: 'in',
       format: [pageWidthIn, pageHeightIn],
     });
-    const margin = 0.25;
-    const innerW = Math.max(1, pageWidthIn - margin * 2);
-    const innerH = Math.max(1, pageHeightIn - margin * 2);
+    const innerW = pageWidthIn;
+    const innerH = pageHeightIn;
 
     if (doc.mode === 'paged') {
-      // Render each discrete page cleanly 1:1 with zero vertical drift or aspect stretching
       const stride = getPageStride(doc);
       let maxContentY = 0;
       for (const s of doc.strokes) {
@@ -613,6 +647,8 @@ ${texts}
 
       for (let p = 0; p < totalPages; p++) {
         if (p > 0) pdf.addPage([pageWidthIn, pageHeightIn], orient);
+        fillPdfPageBg(pdf, doc, includeBg, pageWidthIn, pageHeightIn);
+
         const pageWorldX = PAGE_OFFSET_X;
         const pageWorldY = PAGE_OFFSET_Y + p * stride;
         const bounds = getDocumentBounds(exportDoc);
@@ -627,21 +663,14 @@ ${texts}
           sliceCanvas.height = srcH;
           sliceCanvas.getContext('2d')!.drawImage(canvas, srcX, srcY, srcW, srcH, 0, 0, srcW, srcH);
 
-          // Fit preserving exact page aspect ratio inside (innerW x innerH)
+          // Fill the entire PDF viewing area edge-to-edge without any white margin
           const fit = Math.min(innerW / srcW, innerH / srcH);
           const drawW = srcW * fit;
           const drawH = srcH * fit;
-          const drawX = margin + (innerW - drawW) * 0.5;
-          const drawY = margin + (innerH - drawH) * 0.5;
+          const drawX = (innerW - drawW) * 0.5;
+          const drawY = (innerH - drawH) * 0.5;
           pdf.addImage(sliceCanvas.toDataURL('image/png'), 'PNG', drawX, drawY, drawW, drawH);
         }
-
-        pdf.setDrawColor(148, 163, 184);
-        pdf.setLineWidth(0.012);
-        pdf.rect(margin, margin, innerW, innerH);
-        pdf.setFontSize(8);
-        pdf.setTextColor(120, 130, 145);
-        pdf.text(`${doc.title} — Page ${p + 1} of ${totalPages}`, margin, pageHeightIn - 0.1);
       }
 
       pdf.save(`${safeTitle}.pdf`);
@@ -650,30 +679,37 @@ ${texts}
 
     const slicePxH = Math.max(100, Math.round((canvas.width * innerH) / innerW));
     const totalPages = Math.max(1, Math.ceil(canvas.height / slicePxH));
+    const bounds = getDocumentBounds(exportDoc);
 
     for (let p = 0; p < totalPages; p++) {
       if (p > 0) pdf.addPage([pageWidthIn, pageHeightIn], orient);
+      fillPdfPageBg(pdf, doc, includeBg, pageWidthIn, pageHeightIn);
+
       const sy = p * slicePxH;
-      const sh = Math.min(slicePxH, canvas.height - sy);
+      const sh = Math.max(0, Math.min(slicePxH, canvas.height - sy));
       const sliceCanvas = document.createElement('canvas');
       sliceCanvas.width = canvas.width;
-      sliceCanvas.height = sh;
+      sliceCanvas.height = slicePxH;
       const sctx = sliceCanvas.getContext('2d')!;
-      sctx.drawImage(canvas, 0, sy, canvas.width, sh, 0, 0, canvas.width, sh);
+      if (includeBg) {
+        drawPaperBackground(
+          sctx,
+          sliceCanvas.width,
+          sliceCanvas.height,
+          doc,
+          {
+            x: -bounds.minX * scale,
+            y: -bounds.minY * scale - sy,
+            zoom: scale,
+          },
+          false
+        );
+      }
+      if (sh > 0) {
+        sctx.drawImage(canvas, 0, sy, canvas.width, sh, 0, 0, canvas.width, sh);
+      }
 
-      // Fit proportionally without stretching
-      const fit = Math.min(innerW / sliceCanvas.width, innerH / sh);
-      const drawW = sliceCanvas.width * fit;
-      const drawH = sh * fit;
-      pdf.addImage(sliceCanvas.toDataURL('image/png'), 'PNG', margin, margin, drawW, drawH);
-
-      // Subtle page border & footer separator
-      pdf.setDrawColor(148, 163, 184);
-      pdf.setLineWidth(0.012);
-      pdf.rect(margin, margin, innerW, innerH);
-      pdf.setFontSize(8);
-      pdf.setTextColor(120, 130, 145);
-      pdf.text(`${doc.title} — Page ${p + 1} of ${totalPages}`, margin, pageHeightIn - 0.1);
+      pdf.addImage(sliceCanvas.toDataURL('image/png'), 'PNG', 0, 0, innerW, innerH);
     }
 
     pdf.save(`${safeTitle}.pdf`);

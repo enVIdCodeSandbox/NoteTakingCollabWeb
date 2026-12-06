@@ -32,27 +32,48 @@ export function randomColor(): string {
   return USER_COLORS[Math.floor(Math.random() * USER_COLORS.length)];
 }
 
+const USER_SESSION_TTL_MS = 1000 * 60 * 60 * 24 * 90; // 90 days
+const GUEST_SESSION_TTL_MS = 1000 * 60 * 60 * 24 * 7; // 7 days
+export const AUTH_COOKIE_NAME = 'axiomboard_token';
+
+export function parseCookieToken(cookieHeader: string | undefined): string | undefined {
+  if (!cookieHeader) return undefined;
+  const parts = cookieHeader.split(';');
+  for (const part of parts) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const k = part.slice(0, idx).trim();
+    if (k === AUTH_COOKIE_NAME) {
+      try {
+        return decodeURIComponent(part.slice(idx + 1).trim());
+      } catch {
+        return part.slice(idx + 1).trim();
+      }
+    }
+  }
+  return undefined;
+}
+
+export function setAuthCookie(res: Response, token: string, maxAgeSeconds = Math.floor(USER_SESSION_TTL_MS / 1000)) {
+  res.setHeader(
+    'Set-Cookie',
+    `${AUTH_COOKIE_NAME}=${encodeURIComponent(token)}; Path=/; Max-Age=${maxAgeSeconds}; SameSite=Lax`
+  );
+}
+
+export function clearAuthCookie(res: Response) {
+  res.setHeader('Set-Cookie', `${AUTH_COOKIE_NAME}=; Path=/; Max-Age=0; SameSite=Lax`);
+}
+
 export function createSession(userId: string, device = 'Web Browser'): string {
   const token = crypto.randomBytes(32).toString('hex');
   const now = Date.now();
-  const expiresAt = now + 1000 * 60 * 60 * 24 * 30; // 30 days
+  const expiresAt = now + USER_SESSION_TTL_MS;
   db.prepare(
     'INSERT INTO sessions (token, user_id, device, created_at, expires_at) VALUES (?, ?, ?, ?, ?)'
   ).run(token, userId, device, now, expiresAt);
   return token;
 }
-
-const guestSessions = new Map<
-  string,
-  {
-    id: string;
-    notebookId: string;
-    displayName: string;
-    color: string;
-    device: string;
-    expiresAt: number;
-  }
->();
 
 export function createGuestSession(notebookId: string, displayName = 'Guest', device = 'Web Browser'): {
   token: string;
@@ -73,15 +94,11 @@ export function createGuestSession(notebookId: string, displayName = 'Guest', de
   const id = `guest-${crypto.randomBytes(6).toString('hex')}`;
   const color = randomColor();
   const now = Date.now();
+  const expiresAt = now + GUEST_SESSION_TTL_MS;
   const cleanName = displayName.trim().slice(0, 32) || 'Guest';
-  guestSessions.set(token, {
-    id,
-    notebookId,
-    displayName: cleanName,
-    color,
-    device,
-    expiresAt: now + 1000 * 60 * 60 * 24, // 24h
-  });
+  db.prepare(
+    'INSERT INTO guest_sessions (token, id, notebook_id, display_name, color, device, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+  ).run(token, id, notebookId, cleanName, color, device, now, expiresAt);
   return {
     token,
     user: {
@@ -105,23 +122,36 @@ export function getUserByToken(
   if (!token) return null;
 
   if (token.startsWith('guest_')) {
-    const g = guestSessions.get(token);
+    const g = db
+      .prepare('SELECT id, notebook_id, display_name, color, device, created_at, expires_at FROM guest_sessions WHERE token = ?')
+      .get(token) as
+      | {
+          id: string;
+          notebook_id: string;
+          display_name: string;
+          color: string;
+          device: string;
+          created_at: number;
+          expires_at: number;
+        }
+      | undefined;
     if (!g) return null;
-    if (g.expiresAt < Date.now()) {
-      guestSessions.delete(token);
+    const now = Date.now();
+    if (g.expires_at < now) {
+      db.prepare('DELETE FROM guest_sessions WHERE token = ?').run(token);
       return null;
     }
     return {
       id: g.id,
       username: 'guest',
       email: '',
-      display_name: g.displayName,
+      display_name: g.display_name,
       color: g.color,
       storage_dir: null,
-      created_at: g.expiresAt - 1000 * 60 * 60 * 24,
+      created_at: g.created_at,
       device: g.device,
       isGuest: true,
-      guestNotebookId: g.notebookId,
+      guestNotebookId: g.notebook_id,
     };
   }
 
@@ -135,9 +165,14 @@ export function getUserByToken(
     .get(token) as (Omit<DbUser, 'password_hash'> & { device: string; expires_at: number }) | undefined;
 
   if (!row) return null;
-  if (row.expires_at < Date.now()) {
+  const now = Date.now();
+  if (row.expires_at < now) {
     db.prepare('DELETE FROM sessions WHERE token = ?').run(token);
     return null;
+  }
+  // Sliding expiration: extend active sessions automatically
+  if (row.expires_at - now < USER_SESSION_TTL_MS - 1000 * 60 * 60 * 24) {
+    db.prepare('UPDATE sessions SET expires_at = ? WHERE token = ?').run(now + USER_SESSION_TTL_MS, token);
   }
   return {
     id: row.id,
@@ -167,7 +202,10 @@ export interface AuthedRequest extends Request {
 
 export function authMiddleware(req: AuthedRequest, res: Response, next: NextFunction) {
   const header = req.headers.authorization;
-  const token = header?.startsWith('Bearer ') ? header.slice(7) : (req.query.token as string | undefined);
+  const token =
+    (header?.startsWith('Bearer ') ? header.slice(7) : undefined) ||
+    (req.query.token as string | undefined) ||
+    parseCookieToken(req.headers.cookie);
   const user = getUserByToken(token);
   if (!user) {
     res.status(401).json({ error: 'Authentication required' });

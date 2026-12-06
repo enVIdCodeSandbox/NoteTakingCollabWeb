@@ -7,13 +7,13 @@ import {
   Edit3,
   FolderCog,
   Globe,
-  Keyboard,
   LayoutGrid,
   List as ListIcon,
   Lock,
   LogOut,
   Plus,
   Search,
+  Settings,
   SlidersHorizontal,
   Sparkles,
   Trash2,
@@ -159,7 +159,7 @@ export function DashboardView({
   const handleCopyShareLink = (e: React.MouseEvent, nb: NotebookSummary) => {
     e.stopPropagation();
     const portPart = window.location.port ? `:${window.location.port}` : '';
-    const url = `${window.location.protocol}//${window.location.hostname}${portPart}/?notebook=${nb.id}&code=${nb.shareCode}`;
+    const url = `${window.location.protocol}//${window.location.hostname}${portPart}/sheet/${encodeURIComponent(nb.id)}?code=${nb.shareCode}`;
     navigator.clipboard.writeText(url);
     onToast(`Copied share link for "${nb.title}"`);
   };
@@ -370,11 +370,11 @@ export function DashboardView({
           <button
             type="button"
             onClick={onOpenKeybinds}
-            title="Keybinds & Stylus Buttons"
+            title="Canvas Settings, Stylus & Keyboard Shortcuts"
             aria-label="Keybinds Settings"
-            className="ab-btn ab-btn--secondary ab-btn--icon"
+            className="ab-btn ab-btn--secondary ab-btn--sm"
           >
-            <Keyboard size={15} />
+            <Settings size={14} color="#38bdf8" /> <span className="ab-hide-mobile">Settings</span>
           </button>
           <button
             type="button"

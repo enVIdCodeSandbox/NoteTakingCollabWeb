@@ -2,7 +2,7 @@ import { WebSocketServer, WebSocket } from 'ws';
 import type { Server as HttpServer } from 'node:http';
 import crypto from 'node:crypto';
 import { db, saveUserViewState } from './db.ts';
-import { getUserByToken } from './auth.ts';
+import { getUserByToken, parseCookieToken } from './auth.ts';
 
 type Role = 'owner' | 'editor' | 'commenter' | 'viewer';
 
@@ -79,7 +79,7 @@ export function setupWebSocket(server: HttpServer) {
       console.error('[ws] socket error:', err.message);
     });
     const url = new URL(req.url || '/', 'http://localhost');
-    const token = url.searchParams.get('token') || undefined;
+    const token = url.searchParams.get('token') || parseCookieToken(req.headers.cookie);
     const notebookId = url.searchParams.get('notebookId') || '';
     const device = url.searchParams.get('device') || 'Web';
 

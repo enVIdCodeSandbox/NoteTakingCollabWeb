@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { useRouter } from 'next/navigation';
 import {
   Atom,
   Undo2,
@@ -17,7 +18,7 @@ import {
   ZoomIn,
   ZoomOut,
   RotateCcw,
-  Keyboard,
+  Settings,
   Edit3,
   MoreVertical,
   LayoutGrid,
@@ -39,7 +40,7 @@ import type {
   UserProfile,
   Viewport,
 } from '../types/canvas';
-import { api, getStoredToken, sendUserStateBeacon, setStoredToken, type UserNotebookViewState } from '../lib/api';
+import { ApiError, api, getStoredToken, sendUserStateBeacon, setStoredToken, type UserNotebookViewState } from '../lib/api';
 import { CollabClient, type CollabOp } from '../lib/collab';
 import { renderPdfFileToImages } from '../lib/pdf';
 import { clampRectToPagedBounds, getPageNumberAtWorldY, getPageStride, PAGE_OFFSET_Y } from '../lib/renderer';
@@ -81,12 +82,13 @@ import { captureMultipleDesmosCards } from '../lib/captureDesmos';
 import { DEFAULT_CUSTOM_SIM_CODE } from '../simulations/custom';
 import { USER_BUILT_SIM_ID } from '../simulations/builder';
 
-export default function AxiomBoardApp() {
+export default function AxiomBoardApp({ initialSheetId }: { initialSheetId?: string } = {}) {
+  const router = useRouter();
   const [user, setUser] = useState<UserProfile | null>(null);
   const [authChecked, setAuthChecked] = useState(false);
 
   const [notebooks, setNotebooks] = useState<NotebookSummary[]>([]);
-  const [activeNbId, setActiveNbId] = useState<string | null>(null);
+  const [activeNbId, setActiveNbId] = useState<string | null>(() => initialSheetId || null);
   const [doc, setDoc] = useState<NotebookDocument | null>(null);
   const [role, setRole] = useState<CollaboratorRole>('owner');
   const [shareCode, setShareCode] = useState('');
@@ -134,6 +136,7 @@ export default function AxiomBoardApp() {
   const [capturingDesmosForExport, setCapturingDesmosForExport] = useState(false);
   const [showMobileMenu, setShowMobileMenu] = useState(false);
   const [viewMode, setViewMode] = useState<'dashboard' | 'editor'>(() => {
+    if (initialSheetId) return 'editor';
     if (typeof window === 'undefined') return 'dashboard';
     const p = new URLSearchParams(window.location.search);
     return p.get('notebook') || p.get('code') ? 'editor' : 'dashboard';
@@ -190,10 +193,46 @@ export default function AxiomBoardApp() {
     setTimeout(() => setToast((cur) => (cur === msg ? '' : cur)), 3200);
   }, []);
 
+  const navigateToSheet = useCallback(
+    (sheetId: string, code?: string, replace = false) => {
+      restoredNbRef.current = null;
+      setActiveNbId(sheetId);
+      setViewMode('editor');
+      const qs = code ? `?code=${encodeURIComponent(code)}` : '';
+      const target = `/sheet/${encodeURIComponent(sheetId)}${qs}`;
+      if (replace) router.replace(target);
+      else router.push(target);
+    },
+    [router]
+  );
+
+  useEffect(() => {
+    if (initialSheetId) {
+      restoredNbRef.current = null;
+      setActiveNbId(initialSheetId);
+      setViewMode('editor');
+    } else {
+      setViewMode((cur) => {
+        if (typeof window !== 'undefined') {
+          const p = new URLSearchParams(window.location.search);
+          if (p.get('notebook') || p.get('code')) return cur;
+        }
+        return 'dashboard';
+      });
+    }
+  }, [initialSheetId]);
+
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const urlNb = params.get('notebook') || undefined;
     const urlCode = params.get('code') || undefined;
+    const targetNb = initialSheetId || urlNb;
+
+    // Normalize legacy `/?notebook=<id>&code=<code>` URL to `/sheet/<id>?code=<code>`
+    if (!initialSheetId && urlNb) {
+      const qs = urlCode ? `?code=${encodeURIComponent(urlCode)}` : '';
+      router.replace(`/sheet/${encodeURIComponent(urlNb)}${qs}`);
+    }
 
     if (getStoredToken()) {
       api
@@ -203,18 +242,27 @@ export default function AxiomBoardApp() {
           if (res.user.isGuest && res.user.guestNotebookId) {
             setActiveNbId(res.user.guestNotebookId);
             setViewMode('editor');
-          } else if (urlNb || urlCode) {
+            if (!initialSheetId) {
+              const qs = urlCode ? `?code=${encodeURIComponent(urlCode)}` : '';
+              router.replace(`/sheet/${encodeURIComponent(res.user.guestNotebookId)}${qs}`);
+            }
+          } else if (targetNb || urlCode) {
+            if (targetNb) setActiveNbId(targetNb);
             setViewMode('editor');
           }
         })
-        .catch(() => setStoredToken(null))
+        .catch((err) => {
+          if (err instanceof ApiError && err.status === 401) {
+            setStoredToken(null);
+          }
+        })
         .finally(() => setAuthChecked(true));
       return;
     }
 
-    if (urlNb || urlCode) {
+    if (targetNb || urlCode) {
       api
-        .inspectPublicShare(urlNb, urlCode)
+        .inspectPublicShare(targetNb, urlCode)
         .then(async (info) => {
           setPublicShareInfo({ ...info, shareCode: urlCode });
           // Automatically enter as guest for public viewing when enabled for everyone
@@ -226,6 +274,10 @@ export default function AxiomBoardApp() {
           setUser(guestRes.user);
           setActiveNbId(guestRes.notebookId);
           setViewMode('editor');
+          if (!initialSheetId) {
+            const qs = urlCode ? `?code=${encodeURIComponent(urlCode)}` : '';
+            router.replace(`/sheet/${encodeURIComponent(guestRes.notebookId)}${qs}`);
+          }
         })
         .catch(() => {})
         .finally(() => setAuthChecked(true));
@@ -233,31 +285,37 @@ export default function AxiomBoardApp() {
     }
 
     setAuthChecked(true);
-  }, []);
+  }, [initialSheetId, router]);
 
-  const refreshNotebooks = useCallback(async (selectId?: string) => {
-    const params = new URLSearchParams(window.location.search);
-    const urlCode = params.get('code');
-    const urlNb = params.get('notebook');
-    if (urlCode) {
-      await api.joinNotebook(urlCode).catch(() => {});
-    }
-    const [res, userState] = await Promise.all([
-      api.listNotebooks(),
-      api.getUserState().catch(() => ({ activeNotebookId: null, notebooks: {} })),
-    ]);
-    savedViewStatesRef.current = { ...userState.notebooks, ...savedViewStatesRef.current };
-    setNotebooks(res.notebooks);
+  const refreshNotebooks = useCallback(
+    async (selectId?: string) => {
+      const params = new URLSearchParams(window.location.search);
+      const urlCode = params.get('code');
+      const urlNb = params.get('notebook');
+      if (urlCode) {
+        await api.joinNotebook(urlCode).catch(() => {});
+      }
+      const [res, userState] = await Promise.all([
+        api.listNotebooks(),
+        api.getUserState().catch(() => ({ activeNotebookId: null, notebooks: {} })),
+      ]);
+      savedViewStatesRef.current = { ...userState.notebooks, ...savedViewStatesRef.current };
+      setNotebooks(res.notebooks);
 
-    const savedNbValid =
-      userState.activeNotebookId && res.notebooks.some((n) => n.id === userState.activeNotebookId)
-        ? userState.activeNotebookId
-        : null;
-    const targetId = selectId || urlNb || savedNbValid || res.notebooks[0]?.id || null;
-    if (targetId) {
-      setActiveNbId(targetId);
-    }
-  }, []);
+      const savedNbValid =
+        userState.activeNotebookId && res.notebooks.some((n) => n.id === userState.activeNotebookId)
+          ? userState.activeNotebookId
+          : null;
+      const targetId = selectId || initialSheetId || urlNb || savedNbValid || res.notebooks[0]?.id || null;
+      if (targetId) {
+        setActiveNbId(targetId);
+      }
+      if (!initialSheetId && !selectId && urlCode && !urlNb && targetId) {
+        router.replace(`/sheet/${encodeURIComponent(targetId)}?code=${encodeURIComponent(urlCode)}`);
+      }
+    },
+    [initialSheetId, router]
+  );
 
   useEffect(() => {
     if (user && !user.isGuest) {
@@ -881,11 +939,19 @@ export default function AxiomBoardApp() {
         onAuthenticated={(u, guestNbId) => {
           setUser(u);
           if (u.isGuest && guestNbId) {
-            setActiveNbId(guestNbId);
+            navigateToSheet(guestNbId, undefined, true);
+          } else if (initialSheetId) {
+            setActiveNbId(initialSheetId);
             setViewMode('editor');
           } else {
             const p = new URLSearchParams(window.location.search);
-            setViewMode(p.get('notebook') || p.get('code') ? 'editor' : 'dashboard');
+            const nbParam = p.get('notebook');
+            const codeParam = p.get('code') || undefined;
+            if (nbParam) {
+              navigateToSheet(nbParam, codeParam, true);
+            } else {
+              setViewMode(codeParam ? 'editor' : 'dashboard');
+            }
           }
         }}
       />
@@ -1054,14 +1120,12 @@ export default function AxiomBoardApp() {
           user={user}
           notebooks={notebooks}
           onOpenNotebook={(id) => {
-            restoredNbRef.current = null;
-            setActiveNbId(id);
-            setViewMode('editor');
+            navigateToSheet(id);
           }}
           onQuickCreate={async (opts) => {
             const res = await api.createNotebook(opts.title, opts);
             await refreshNotebooks(res.notebook.id);
-            setViewMode('editor');
+            navigateToSheet(res.notebook.id);
             showToast(`Created "${res.notebook.title}"!`);
           }}
           onOpenCustomCreate={() => setShowDocModal('create')}
@@ -1081,7 +1145,7 @@ export default function AxiomBoardApp() {
           onJoinByCode={async (code) => {
             const res = await api.joinNotebook(code);
             await refreshNotebooks(res.notebookId);
-            setViewMode('editor');
+            navigateToSheet(res.notebookId);
             showToast(`Joined "${res.title}"!`);
           }}
           onOpenKeybinds={() => setShowKeybinds(true)}
@@ -1124,6 +1188,7 @@ export default function AxiomBoardApp() {
                   onClick={() => {
                     refreshNotebooks(activeNbId || undefined).catch(() => {});
                     setViewMode('dashboard');
+                    router.push('/');
                   }}
                   title="Back to Sheets Dashboard"
                   aria-label="Back to Sheets Dashboard"
@@ -1152,7 +1217,7 @@ export default function AxiomBoardApp() {
                   <select
                     aria-label="Select Notebook"
                     value={activeNbId || ''}
-                    onChange={(e) => setActiveNbId(e.target.value)}
+                    onChange={(e) => navigateToSheet(e.target.value)}
                     className="ab-topbar__select"
                   >
                     {notebooks.map((nb) => (
@@ -1273,11 +1338,11 @@ export default function AxiomBoardApp() {
             </button>
             <button
               onClick={() => setShowKeybinds(true)}
-              title={`Keyboard Shortcuts & Keybinds${formatShortcutHint(keybinds, 'action.openKeybinds')}`}
+              title={`Settings & Keyboard Shortcuts${formatShortcutHint(keybinds, 'action.openKeybinds')}`}
               aria-label="Keybinds Settings"
-              className="ab-btn ab-btn--secondary ab-btn--icon ab-hide-mobile"
+              className="ab-btn ab-btn--secondary ab-btn--sm ab-hide-mobile"
             >
-              <Keyboard size={16} />
+              <Settings size={14} color="#38bdf8" /> <span>Settings</span>
             </button>
             <button
               onClick={() => setShowStorage(true)}
@@ -1355,7 +1420,7 @@ export default function AxiomBoardApp() {
                     className="ab-btn ab-btn--ghost"
                     style={{ justifyContent: 'flex-start' }}
                   >
-                    <Keyboard size={14} /> Keybinds
+                    <Settings size={14} /> Settings &amp; Keybinds
                   </button>
                   <button
                     onClick={() => {
@@ -1872,13 +1937,12 @@ export default function AxiomBoardApp() {
           activeNotebookId={activeNbId}
           notebooks={notebooks}
           onSelectNotebook={(id) => {
-            setActiveNbId(id);
-            setViewMode('editor');
+            navigateToSheet(id);
           }}
           onCreateNotebook={async (opts) => {
             const res = await api.createNotebook(opts.title, opts);
             await refreshNotebooks(res.notebook.id);
-            setViewMode('editor');
+            navigateToSheet(res.notebook.id);
             showToast(`Created "${res.notebook.title}"!`);
           }}
           onRenameNotebook={async (id, title) => {
@@ -1891,7 +1955,14 @@ export default function AxiomBoardApp() {
           }}
           onDeleteNotebook={async (id) => {
             await api.deleteNotebook(id);
-            await refreshNotebooks(id === activeNbId ? undefined : activeNbId || undefined);
+            if (id === activeNbId) {
+              const remaining = notebooks.find((n) => n.id !== id);
+              await refreshNotebooks(remaining?.id);
+              if (remaining) navigateToSheet(remaining.id, undefined, true);
+              else router.replace('/');
+            } else {
+              await refreshNotebooks(activeNbId || undefined);
+            }
             showToast('Deleted document.');
           }}
           onClose={() => setShowDocModal(null)}

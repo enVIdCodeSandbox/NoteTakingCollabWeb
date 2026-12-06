@@ -63,7 +63,7 @@ export function ShareModal({
           : window.location.port
             ? `:${window.location.port}`
             : '';
-        const url = `${window.location.protocol}//${host}${portPart}/?notebook=${notebookId}&code=${shareCode}`;
+        const url = `${window.location.protocol}//${host}${portPart}/sheet/${encodeURIComponent(notebookId)}?code=${shareCode}`;
         setShareUrl(url);
         QRCode.toDataURL(url, { width: 150, margin: 1 }).then(setQrDataUrl).catch(() => {});
       })

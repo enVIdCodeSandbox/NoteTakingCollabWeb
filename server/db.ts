@@ -38,6 +38,18 @@ db.exec(`
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
   );
 
+  CREATE TABLE IF NOT EXISTS guest_sessions (
+    token TEXT PRIMARY KEY,
+    id TEXT NOT NULL,
+    notebook_id TEXT NOT NULL,
+    display_name TEXT NOT NULL,
+    color TEXT NOT NULL,
+    device TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL,
+    FOREIGN KEY (notebook_id) REFERENCES notebooks(id) ON DELETE CASCADE
+  );
+
   CREATE TABLE IF NOT EXISTS notebooks (
     id TEXT PRIMARY KEY,
     owner_id TEXT NOT NULL,

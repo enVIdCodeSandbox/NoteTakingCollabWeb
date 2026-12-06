@@ -22,10 +22,12 @@ import {
 } from './db.ts';
 import {
   authMiddleware,
+  clearAuthCookie,
   createGuestSession,
   createSession,
   hashPassword,
   randomColor,
+  setAuthCookie,
   verifyPassword,
   type AuthedRequest,
 } from './auth.ts';
@@ -258,6 +260,7 @@ async function bootstrap() {
     ).run(nbId, userId, content.title, shareCode, 'editor', JSON.stringify(content), now, now);
 
     const token = createSession(userId, device || 'Web Browser');
+    setAuthCookie(res, token);
     res.status(201).json({
       token,
       user: { id: userId, username: cleanUser, email: cleanEmail, displayName: cleanName, color, storageDir: null },
@@ -281,6 +284,7 @@ async function bootstrap() {
     }
 
     const token = createSession(user.id, device || 'Web Browser');
+    setAuthCookie(res, token);
     res.json({
       token,
       user: {
@@ -372,6 +376,7 @@ async function bootstrap() {
     }
 
     const session = createGuestSession(row.id, displayName, device);
+    setAuthCookie(res, session.token, 60 * 60 * 24 * 7);
     res.json({
       token: session.token,
       notebookId: row.id,
@@ -391,7 +396,9 @@ async function bootstrap() {
   app.post('/api/auth/logout', authMiddleware, (req: AuthedRequest, res) => {
     if (req.token) {
       db.prepare('DELETE FROM sessions WHERE token = ?').run(req.token);
+      db.prepare('DELETE FROM guest_sessions WHERE token = ?').run(req.token);
     }
+    clearAuthCookie(res);
     res.json({ ok: true });
   });
 
