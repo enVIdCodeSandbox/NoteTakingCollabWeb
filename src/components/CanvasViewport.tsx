@@ -537,6 +537,9 @@ export function CanvasViewport({
     };
   }, [selectedObjId, selectedStrokeIds, editingTextId, editingMathId, readOnly, doc.objects, onDeleteObject, onEraseStrokes, onSelectStrokeIds, onToast]);
 
+  const docRef = useRef(doc);
+  docRef.current = doc;
+
   // Non-passive native wheel listener so scroll / Ctrl+wheel / trackpad pinch ALWAYS zooms canvas, NEVER the browser
   useEffect(() => {
     const el = containerRef.current;
@@ -557,6 +560,20 @@ export function CanvasViewport({
       const rawFactor = Math.exp(-e.deltaY * speed);
       const factor = Math.max(0.75, Math.min(1.35, rawFactor));
       setViewport((vp) => {
+        const currentDoc = docRef.current;
+        if (!e.ctrlKey && !e.metaKey && currentDoc.mode === 'paged') {
+          const worldPt = {
+            x: (mx - vp.x) / vp.zoom,
+            y: (my - vp.y) / vp.zoom,
+          };
+          if (!isPointInsidePagedArea(currentDoc, worldPt)) {
+            return {
+              ...vp,
+              x: vp.x - e.deltaX,
+              y: vp.y - e.deltaY,
+            };
+          }
+        }
         const nextZoom = Math.max(0.15, Math.min(5, vp.zoom * factor));
         const ratio = nextZoom / vp.zoom;
         return {

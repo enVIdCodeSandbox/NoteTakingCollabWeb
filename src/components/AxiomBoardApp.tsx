@@ -22,6 +22,8 @@ import {
   Edit3,
   MoreVertical,
   LayoutGrid,
+  ChevronLeft,
+  ChevronRight,
 } from 'lucide-react';
 import type {
   CanvasObject,
@@ -108,6 +110,7 @@ export default function AxiomBoardApp({ initialSheetId }: { initialSheetId?: str
   const [activeLayerId, setActiveLayerId] = useState('layer-ink');
   const [viewport, setViewport] = useState<Viewport>({ x: 100, y: 80, zoom: 1 });
   const [jumpPageInput, setJumpPageInput] = useState('1');
+  const pageInputFocusedRef = useRef(false);
 
   const [undoStack, setUndoStack] = useState<NotebookDocument[]>([]);
   const [redoStack, setRedoStack] = useState<NotebookDocument[]>([]);
@@ -733,16 +736,26 @@ export default function AxiomBoardApp({ initialSheetId }: { initialSheetId?: str
     zoomByFactor,
   ]);
 
+  useEffect(() => {
+    if (!doc || doc.mode !== 'paged' || pageInputFocusedRef.current) return;
+    const stageH = canvasWrapRef.current?.clientHeight || (typeof window !== 'undefined' ? window.innerHeight - 56 : 720);
+    const centerWorldY = (stageH * 0.4 - viewport.y) / viewport.zoom;
+    const curPage = getPageNumberAtWorldY(doc, centerWorldY);
+    setJumpPageInput(String(curPage));
+  }, [doc, viewport.y, viewport.zoom]);
+
   const jumpToPage = (pageNum: number) => {
     if (!doc) return;
     const p = Math.max(1, Math.floor(pageNum || 1));
     if (p > doc.pageCount && doc.infinitePages !== false) {
       mutateDoc({ kind: 'update-meta', pageCount: p }, false);
     }
+    setJumpPageInput(String(p));
     const targetWorldY = PAGE_OFFSET_Y + (p - 1) * getPageStride(doc);
+    const stageW = canvasWrapRef.current?.clientWidth || (typeof window !== 'undefined' ? window.innerWidth : 1200);
     setViewport((vp) => ({
       ...vp,
-      x: 100,
+      x: Math.max(40, (stageW - doc.pageWidth * vp.zoom) * 0.5),
       y: 40 - targetWorldY * vp.zoom,
     }));
   };
@@ -1301,20 +1314,56 @@ export default function AxiomBoardApp({ initialSheetId }: { initialSheetId?: str
 
               {doc?.mode === 'paged' && (
                 <>
-                  <div className="ab-topbar__divider ab-hide-mobile" style={{ height: 14 }} />
+                  <div className="ab-topbar__divider" style={{ height: 14 }} />
                   <form
                     onSubmit={(e) => {
                       e.preventDefault();
                       jumpToPage(Number(jumpPageInput));
+                      (document.activeElement as HTMLElement | null)?.blur?.();
                     }}
-                    className="ab-topbar__page-jump ab-hide-mobile"
+                    className="ab-topbar__page-jump"
                   >
+                    <button
+                      type="button"
+                      onClick={() => jumpToPage(Math.max(1, (Number(jumpPageInput) || 1) - 1))}
+                      className="ab-btn ab-btn--ghost"
+                      style={{ padding: 2, minHeight: 'auto' }}
+                      aria-label="Previous Page"
+                      title="Previous Page"
+                    >
+                      <ChevronLeft size={13} />
+                    </button>
                     <span>Pg</span>
                     <input
+                      type="text"
+                      inputMode="numeric"
+                      aria-label="Go to page number"
                       value={jumpPageInput}
-                      onChange={(e) => setJumpPageInput(e.target.value)}
-                      title="Jump to any page number (infinite pages supported)"
+                      onFocus={(e) => {
+                        pageInputFocusedRef.current = true;
+                        e.currentTarget.select();
+                      }}
+                      onBlur={() => {
+                        pageInputFocusedRef.current = false;
+                        const n = Number(jumpPageInput);
+                        if (Number.isFinite(n) && n >= 1) {
+                          jumpToPage(n);
+                        }
+                      }}
+                      onChange={(e) => setJumpPageInput(e.target.value.replace(/[^\d]/g, ''))}
+                      title="Type a page number and press Enter"
                     />
+                    <span className="ab-muted ab-hide-mobile">/ {doc.pageCount}</span>
+                    <button
+                      type="button"
+                      onClick={() => jumpToPage((Number(jumpPageInput) || 1) + 1)}
+                      className="ab-btn ab-btn--ghost"
+                      style={{ padding: 2, minHeight: 'auto' }}
+                      aria-label="Next Page"
+                      title="Next Page"
+                    >
+                      <ChevronRight size={13} />
+                    </button>
                   </form>
                 </>
               )}
