@@ -1,4 +1,5 @@
 import type {
+  AdminOverviewResponse,
   CollaboratorAccessEntry,
   CollaboratorRole,
   NotebookDocument,
@@ -138,6 +139,10 @@ export const api = {
     request<{ ok: boolean; lanIps: string[]; port: number; defaultMediaDir: string; dataDir: string }>(
       '/api/server-info'
     ),
+
+  getAuthConfig: () => request<{ signupsDisabled: boolean }>('/api/auth/config'),
+
+  presenceHeartbeat: () => request<{ ok: boolean }>('/api/presence/heartbeat', { method: 'POST' }),
 
   register: (payload: { username: string; email: string; password: string; displayName?: string }) =>
     request<{ token: string; user: UserProfile }>('/api/auth/register', {
@@ -315,5 +320,34 @@ export const api = {
     }>('/api/ink-to-math', {
       method: 'POST',
       body: JSON.stringify(payload),
+    }),
+
+  // --- Admin Console Endpoints ---
+
+  adminOverview: () => request<AdminOverviewResponse>('/api/admin/overview'),
+
+  adminUpdateSettings: (payload: { signupsDisabled: boolean }) =>
+    request<{ ok: boolean; signupsDisabled: boolean }>('/api/admin/settings', {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+
+  adminUpdateUser: (userId: string, payload: { isAdmin?: boolean; isBanned?: boolean }) =>
+    request<{ ok: boolean; isAdmin: boolean; envAdmin: boolean; isBanned: boolean }>(
+      `/api/admin/users/${encodeURIComponent(userId)}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  adminCopyNotebook: (notebookId: string) =>
+    request<{ ok: boolean; notebook: NotebookSummary }>(`/api/admin/notebooks/${encodeURIComponent(notebookId)}/copy`, {
+      method: 'POST',
+    }),
+
+  adminDeleteNotebook: (notebookId: string) =>
+    request<{ ok: boolean }>(`/api/admin/notebooks/${encodeURIComponent(notebookId)}`, {
+      method: 'DELETE',
     }),
 };

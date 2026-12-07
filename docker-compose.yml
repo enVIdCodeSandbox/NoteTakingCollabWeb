@@ -12,6 +12,10 @@ services:
       # Where pasted images, videos, simulation models, and attachments are stored
       # with their original filenames. Mount any host folder here!
       - MEDIA_STORAGE_DIR=/data/media
+      # Comma-separated administrator email(s) (grants full Admin Console access)
+      - ADMIN_EMAIL=${ADMIN_EMAIL:-}
+      # Optional initial signup lock (can also be toggled live in Admin Console)
+      - DISABLE_SIGNUPS=${DISABLE_SIGNUPS:-false}
       # Optional: Vision OCR for handwritten Ink-to-LaTeX (set in ignored .env file)
       - GEMINI_API_KEY=${GEMINI_API_KEY:-}
       - OPENAI_API_KEY=${OPENAI_API_KEY:-}

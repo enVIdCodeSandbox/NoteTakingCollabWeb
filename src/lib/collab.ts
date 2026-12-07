@@ -1,6 +1,4 @@
 import type {
-  CanvasComment,
-  CanvasObject,
   CollaboratorPresence,
   CollaboratorRole,
   NotebookDocument,
@@ -8,32 +6,14 @@ import type {
   ToolType,
 } from '../types/canvas';
 import { detectDeviceLabel, getStoredToken } from './api';
+import { applyOpsToDoc, type CollabOp } from './docOps';
 
-export type CollabOp =
-  | { kind: 'add-stroke'; stroke: Stroke }
-  | { kind: 'add-strokes'; strokes: Stroke[] }
-  | { kind: 'add-objects'; objects: CanvasObject[] }
-  | { kind: 'move-strokes'; ids: string[]; dx: number; dy: number }
-  | { kind: 'delete-strokes'; ids: string[] }
-  | { kind: 'upsert-object'; object: CanvasObject }
-  | { kind: 'delete-objects'; ids: string[] }
-  | { kind: 'upsert-comment'; comment: CanvasComment }
-  | { kind: 'delete-comment'; id: string }
-  | {
-      kind: 'update-meta';
-      title?: string;
-      mode?: NotebookDocument['mode'];
-      template?: NotebookDocument['template'];
-      pageSizePreset?: NotebookDocument['pageSizePreset'];
-      pageWidthIn?: number;
-      pageHeightIn?: number;
-      pageWidth?: number;
-      pageHeight?: number;
-      pageCount?: number;
-      infinitePages?: boolean;
-      seamlessExport?: boolean;
-      layers?: NotebookDocument['layers'];
-    };
+export type { CollabOp };
+
+interface PendingOpEntry {
+  opId: string;
+  op: CollabOp;
+}
 
 export interface CollabCallbacks {
   onInit: (doc: NotebookDocument, role: CollaboratorRole, presence: CollaboratorPresence[]) => void;
@@ -43,6 +23,7 @@ export interface CollabCallbacks {
   onCursor: (peer: CollaboratorPresence) => void;
   onLiveStroke: (clientId: string, stroke: Stroke | null) => void;
   onStatus: (status: 'connecting' | 'connected' | 'disconnected') => void;
+  onPendingChange?: (pendingCount: number) => void;
 }
 
 export class CollabClient {
@@ -51,12 +32,118 @@ export class CollabClient {
   private callbacks: CollabCallbacks;
   private closed = false;
   private reconnectTimer: number | null = null;
+  private httpSyncTimer: number | null = null;
+  private httpSyncInFlight = false;
   private lastCursorSent = 0;
+  private pendingOps: PendingOpEntry[] = [];
+  private seq = 0;
 
   constructor(notebookId: string, callbacks: CollabCallbacks) {
     this.notebookId = notebookId;
     this.callbacks = callbacks;
+    this.pendingOps = this.loadPendingFromStorage();
+    this.callbacks.onPendingChange?.(this.pendingOps.length);
     this.connect();
+
+    // Background HTTP fallback retry in case WebSocket is unavailable while ops are waiting to sync
+    if (typeof window !== 'undefined') {
+      this.httpSyncTimer = window.setInterval(() => {
+        if (this.pendingOps.length > 0 && this.ws?.readyState !== WebSocket.OPEN) {
+          this.flushPendingOverHttp().catch(() => {});
+        }
+      }, 2500);
+    }
+  }
+
+  private storageKey(): string {
+    return `axiomboard_pending_${this.notebookId}`;
+  }
+
+  private loadPendingFromStorage(): PendingOpEntry[] {
+    if (typeof window === 'undefined') return [];
+    try {
+      const raw = localStorage.getItem(this.storageKey());
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed)
+        ? parsed.filter((x) => x && typeof x.opId === 'string' && x.op && typeof x.op.kind === 'string')
+        : [];
+    } catch {
+      return [];
+    }
+  }
+
+  private persistPendingToStorage() {
+    if (typeof window === 'undefined') return;
+    try {
+      if (this.pendingOps.length === 0) {
+        localStorage.removeItem(this.storageKey());
+      } else {
+        localStorage.setItem(this.storageKey(), JSON.stringify(this.pendingOps));
+      }
+    } catch {}
+    this.callbacks.onPendingChange?.(this.pendingOps.length);
+  }
+
+  private nextOpId(): string {
+    this.seq += 1;
+    return `op-${Date.now().toString(36)}-${this.seq}-${Math.random().toString(36).slice(2, 6)}`;
+  }
+
+  reconcileDoc(serverDoc: NotebookDocument): NotebookDocument {
+    if (this.pendingOps.length === 0) return serverDoc;
+    return applyOpsToDoc(
+      serverDoc,
+      this.pendingOps.map((e) => e.op)
+    );
+  }
+
+  getPendingCount(): number {
+    return this.pendingOps.length;
+  }
+
+  private flushPendingOverWs() {
+    if (this.ws?.readyState !== WebSocket.OPEN || this.pendingOps.length === 0) return;
+    for (const entry of this.pendingOps) {
+      this.ws.send(JSON.stringify({ type: 'op', opId: entry.opId, op: entry.op }));
+    }
+  }
+
+  async flushPendingOverHttp(): Promise<void> {
+    if (this.httpSyncInFlight || this.pendingOps.length === 0) return;
+    const token = getStoredToken();
+    if (!token) return;
+    this.httpSyncInFlight = true;
+    const snapshot = [...this.pendingOps];
+    try {
+      const res = await fetch(`/api/notebooks/${encodeURIComponent(this.notebookId)}/ops`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        credentials: 'same-origin',
+        body: JSON.stringify({ ops: snapshot }),
+      });
+      if (res.ok) {
+        const ackedIds = new Set(snapshot.map((s) => s.opId));
+        this.pendingOps = this.pendingOps.filter((p) => !ackedIds.has(p.opId));
+        this.persistPendingToStorage();
+      }
+    } finally {
+      this.httpSyncInFlight = false;
+    }
+  }
+
+  flushPendingWithBeacon() {
+    if (typeof navigator === 'undefined' || !navigator.sendBeacon || this.pendingOps.length === 0) return;
+    const token = getStoredToken();
+    if (!token) return;
+    const blob = new Blob([JSON.stringify({ ops: this.pendingOps })], { type: 'application/json' });
+    navigator.sendBeacon(
+      `/api/notebooks/${encodeURIComponent(this.notebookId)}/ops?token=${encodeURIComponent(token)}`,
+      blob
+    );
   }
 
   private connect() {
@@ -80,9 +167,19 @@ export class CollabClient {
       try {
         const msg = JSON.parse(ev.data);
         if (msg.type === 'init') {
-          this.callbacks.onInit(msg.document, msg.role, msg.presence || []);
+          const reconciled = this.reconcileDoc(msg.document);
+          this.callbacks.onInit(reconciled, msg.role, msg.presence || []);
+          // Sync any local changes drawn while offline/connecting back up to authoritative server
+          this.flushPendingOverWs();
+        } else if (msg.type === 'op-ack' && msg.opId) {
+          const before = this.pendingOps.length;
+          this.pendingOps = this.pendingOps.filter((p) => p.opId !== msg.opId);
+          if (this.pendingOps.length !== before) {
+            this.persistPendingToStorage();
+          }
         } else if (msg.type === 'sync-doc') {
-          this.callbacks.onSyncDoc(msg.document);
+          const reconciled = this.reconcileDoc(msg.document);
+          this.callbacks.onSyncDoc(reconciled);
         } else if (msg.type === 'op') {
           this.callbacks.onOp(msg.op);
         } else if (msg.type === 'presence') {
@@ -114,12 +211,21 @@ export class CollabClient {
   }
 
   sendOp(op: CollabOp) {
+    const entry: PendingOpEntry = { opId: this.nextOpId(), op };
+    this.pendingOps.push(entry);
+    this.persistPendingToStorage();
     if (this.ws?.readyState === WebSocket.OPEN) {
-      this.ws.send(JSON.stringify({ type: 'op', op }));
+      this.ws.send(JSON.stringify({ type: 'op', opId: entry.opId, op: entry.op }));
+    } else {
+      // Immediately attempt HTTP persistence if WS isn't currently open
+      this.flushPendingOverHttp().catch(() => {});
     }
   }
 
   sendFullDoc(document: NotebookDocument) {
+    // Full doc replace (undo/redo) supersedes prior pending incremental ops
+    this.pendingOps = [];
+    this.persistPendingToStorage();
     if (this.ws?.readyState === WebSocket.OPEN) {
       this.ws.send(JSON.stringify({ type: 'sync-doc', document }));
     }
@@ -158,6 +264,10 @@ export class CollabClient {
   disconnect() {
     this.closed = true;
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
+    if (this.httpSyncTimer) clearInterval(this.httpSyncTimer);
+    if (this.pendingOps.length > 0) {
+      this.flushPendingWithBeacon();
+    }
     this.ws?.close();
     this.ws = null;
   }

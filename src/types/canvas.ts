@@ -286,8 +286,63 @@ export interface UserProfile {
   displayName: string;
   color: string;
   storageDir?: string | null;
+  isAdmin?: boolean;
+  envAdmin?: boolean;
+  isBanned?: boolean;
   isGuest?: boolean;
   guestNotebookId?: string;
+}
+
+export interface AdminOnlineEntry {
+  userId: string;
+  username: string;
+  email: string;
+  displayName: string;
+  color: string;
+  isAdmin: boolean;
+  envAdmin: boolean;
+  isGuest: boolean;
+  devices: string[];
+  sheets: { notebookId: string; title: string }[];
+  lastSeenAt: number;
+}
+
+export interface AdminUserEntry {
+  id: string;
+  username: string;
+  email: string;
+  displayName: string;
+  color: string;
+  isAdmin: boolean;
+  envAdmin: boolean;
+  isBanned: boolean;
+  isOnline: boolean;
+  createdAt: number;
+  lastSeenAt: number;
+  sheetCount: number;
+}
+
+export interface AdminSheetEntry {
+  id: string;
+  title: string;
+  ownerId: string;
+  ownerUsername: string;
+  ownerEmail: string;
+  ownerDisplayName: string;
+  shareCode: string;
+  shareRole: ShareLinkRole;
+  updatedAt: number;
+  strokeCount: number;
+  objectCount: number;
+}
+
+export interface AdminOverviewResponse {
+  adminEmailConfig: string;
+  signupsDisabled: boolean;
+  defaultMediaDir: string;
+  onlineUsers: AdminOnlineEntry[];
+  users: AdminUserEntry[];
+  notebooks: AdminSheetEntry[];
 }
 
 export interface CollaboratorAccessEntry {

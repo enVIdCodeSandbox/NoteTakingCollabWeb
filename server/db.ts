@@ -109,18 +109,76 @@ db.exec(`
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
     FOREIGN KEY (notebook_id) REFERENCES notebooks(id) ON DELETE CASCADE
   );
+
+  CREATE TABLE IF NOT EXISTS app_settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
 `);
 
-// Safe migration if upgrading an existing DB without storage_dir / keybinds_json
-try {
-  db.exec('ALTER TABLE users ADD COLUMN storage_dir TEXT');
-} catch {
-  // column already exists
+// Safe migrations if upgrading an existing DB
+for (const stmt of [
+  'ALTER TABLE users ADD COLUMN storage_dir TEXT',
+  'ALTER TABLE users ADD COLUMN keybinds_json TEXT',
+  'ALTER TABLE users ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0',
+  'ALTER TABLE users ADD COLUMN is_banned INTEGER NOT NULL DEFAULT 0',
+  'ALTER TABLE users ADD COLUMN last_seen_at INTEGER',
+]) {
+  try {
+    db.exec(stmt);
+  } catch {
+    // column already exists
+  }
 }
-try {
-  db.exec('ALTER TABLE users ADD COLUMN keybinds_json TEXT');
-} catch {
-  // column already exists
+
+export function getAdminEmailConfig(): string {
+  return (process.env.ADMIN_EMAIL || '').trim();
+}
+
+export function getAdminEmails(): string[] {
+  return getAdminEmailConfig()
+    .split(',')
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean);
+}
+
+export function isEmailEnvAdmin(email: string | null | undefined): boolean {
+  if (!email) return false;
+  const clean = email.trim().toLowerCase();
+  if (!clean) return false;
+  return getAdminEmails().includes(clean);
+}
+
+export function getAppSetting(key: string): string | null {
+  const row = db.prepare('SELECT value FROM app_settings WHERE key = ?').get(key) as
+    | { value: string }
+    | undefined;
+  return row ? row.value : null;
+}
+
+export function setAppSetting(key: string, value: string) {
+  db.prepare(
+    `INSERT INTO app_settings (key, value, updated_at) VALUES (?, ?, ?)
+     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`
+  ).run(key, value, Date.now());
+}
+
+export function areSignupsDisabled(): boolean {
+  const stored = getAppSetting('signups_disabled');
+  if (stored !== null) return stored === '1' || stored === 'true';
+  return String(process.env.DISABLE_SIGNUPS || '').toLowerCase() === 'true';
+}
+
+export function setSignupsDisabled(disabled: boolean) {
+  setAppSetting('signups_disabled', disabled ? '1' : '0');
+}
+
+export function touchUserLastSeen(userId: string) {
+  if (!userId || userId.startsWith('guest-')) return;
+  try {
+    db.prepare('UPDATE users SET last_seen_at = ? WHERE id = ?').run(Date.now(), userId);
+  } catch {}
 }
 
 export function getUserKeybinds(userId: string): Record<string, string> | null {
@@ -148,16 +206,16 @@ export interface DbUser {
   password_hash: string;
   color: string;
   storage_dir: string | null;
+  is_admin?: number;
+  is_banned?: number;
+  last_seen_at?: number | null;
   created_at: number;
 }
 
-export function resolveUserMediaDir(userId: string): string {
-  const row = db.prepare('SELECT storage_dir FROM users WHERE id = ?').get(userId) as
-    | { storage_dir: string | null }
-    | undefined;
-  const target = row?.storage_dir && row.storage_dir.trim() ? path.resolve(row.storage_dir.trim()) : DEFAULT_MEDIA_DIR;
-  fs.mkdirSync(target, { recursive: true });
-  return target;
+export function resolveUserMediaDir(_userId?: string): string {
+  // Media storage directory is controlled solely by Docker / server MEDIA_STORAGE_DIR
+  fs.mkdirSync(DEFAULT_MEDIA_DIR, { recursive: true });
+  return DEFAULT_MEDIA_DIR;
 }
 
 export function sanitizeFilename(rawName: string, fallbackExt = 'bin'): string {

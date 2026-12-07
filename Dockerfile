@@ -23,6 +23,8 @@ ENV HOSTNAME=0.0.0.0
 # Default persistent storage locations inside the container (override via Docker volumes & env vars)
 ENV DATA_DIR=/data/db
 ENV MEDIA_STORAGE_DIR=/data/media
+ENV ADMIN_EMAIL=""
+ENV DISABLE_SIGNUPS="false"
 
 RUN mkdir -p /data/db /data/media
 

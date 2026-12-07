@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Atom, Smartphone, Laptop, Lock, Mail, User as UserIcon, Eye } from 'lucide-react';
 import { api, setStoredToken } from '../lib/api';
 import type { ShareLinkRole, UserProfile } from '../types/canvas';
@@ -29,6 +29,19 @@ export function AuthModal({ publicShare, onAuthenticated }: AuthModalProps) {
   const [guestCode, setGuestCode] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+  const [signupsDisabled, setSignupsDisabled] = useState(false);
+
+  useEffect(() => {
+    api
+      .getAuthConfig()
+      .then((cfg) => {
+        if (cfg.signupsDisabled) {
+          setSignupsDisabled(true);
+          setMode('login');
+        }
+      })
+      .catch(() => {});
+  }, []);
 
   const handleGuestJoin = async (nbId?: string, code?: string) => {
     setError('');
@@ -110,17 +123,25 @@ export function AuthModal({ publicShare, onAuthenticated }: AuthModalProps) {
             >
               Sign In
             </button>
-            <button
-              type="button"
-              className={mode === 'register' ? 'is-active' : ''}
-              onClick={() => {
-                setMode('register');
-                setError('');
-              }}
-            >
-              Create Account
-            </button>
+            {!signupsDisabled && (
+              <button
+                type="button"
+                className={mode === 'register' ? 'is-active' : ''}
+                onClick={() => {
+                  setMode('register');
+                  setError('');
+                }}
+              >
+                Create Account
+              </button>
+            )}
           </div>
+
+          {signupsDisabled && (
+            <div className="ab-alert ab-alert--info" style={{ fontSize: 12 }}>
+              New account signups are currently disabled by the administrator.
+            </div>
+          )}
 
           <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
             {mode === 'login' ? (

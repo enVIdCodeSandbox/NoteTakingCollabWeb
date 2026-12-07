@@ -18,9 +18,15 @@ import {
   getUserViewState,
   getUserKeybinds,
   saveUserKeybinds,
+  areSignupsDisabled,
+  setSignupsDisabled,
+  getAdminEmailConfig,
+  isEmailEnvAdmin,
+  touchUserLastSeen,
   type DbUser,
 } from './db.ts';
 import {
+  adminMiddleware,
   authMiddleware,
   clearAuthCookie,
   createGuestSession,
@@ -31,7 +37,15 @@ import {
   verifyPassword,
   type AuthedRequest,
 } from './auth.ts';
-import { setupWebSocket, broadcastObjectInserted } from './ws.ts';
+import {
+  setupWebSocket,
+  broadcastObjectInserted,
+  broadcastNotebookOp,
+  disconnectUserSockets,
+  closeRoomSockets,
+  getActiveWsClients,
+} from './ws.ts';
+import { applyOpsToDoc, type CollabOp } from '../src/lib/docOps.ts';
 import { recognizeInkStrokesOffline } from '../src/lib/inkToMath.ts';
 
 process.on('unhandledRejection', (reason) => {
@@ -224,6 +238,10 @@ async function bootstrap() {
 
   // --- Auth Routes ---
 
+  app.get('/api/auth/config', (_req, res) => {
+    res.json({ signupsDisabled: areSignupsDisabled() });
+  });
+
   app.post('/api/auth/register', (req, res) => {
     const { username, email, password, displayName, device } = req.body || {};
     if (!username || !email || !password || password.length < 4) {
@@ -234,6 +252,12 @@ async function bootstrap() {
     const cleanUser = String(username).trim().toLowerCase();
     const cleanEmail = String(email).trim().toLowerCase();
     const cleanName = String(displayName || username).trim();
+    const envAdmin = isEmailEnvAdmin(cleanEmail);
+
+    if (areSignupsDisabled() && !envAdmin) {
+      res.status(403).json({ error: 'New account signups are disabled by the administrator.' });
+      return;
+    }
 
     const existing = db
       .prepare('SELECT id FROM users WHERE username = ? OR email = ?')
@@ -249,8 +273,8 @@ async function bootstrap() {
     const passwordHash = hashPassword(password);
 
     db.prepare(
-      'INSERT INTO users (id, username, email, display_name, password_hash, color, storage_dir, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
-    ).run(userId, cleanUser, cleanEmail, cleanName, passwordHash, color, null, now);
+      'INSERT INTO users (id, username, email, display_name, password_hash, color, storage_dir, is_admin, is_banned, last_seen_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+    ).run(userId, cleanUser, cleanEmail, cleanName, passwordHash, color, null, envAdmin ? 1 : 0, 0, now, now);
 
     const nbId = crypto.randomUUID();
     const shareCode = crypto.randomBytes(4).toString('hex').toUpperCase();
@@ -263,7 +287,16 @@ async function bootstrap() {
     setAuthCookie(res, token);
     res.status(201).json({
       token,
-      user: { id: userId, username: cleanUser, email: cleanEmail, displayName: cleanName, color, storageDir: null },
+      user: {
+        id: userId,
+        username: cleanUser,
+        email: cleanEmail,
+        displayName: cleanName,
+        color,
+        storageDir: DEFAULT_MEDIA_DIR,
+        isAdmin: envAdmin,
+        envAdmin,
+      },
     });
   });
 
@@ -283,6 +316,14 @@ async function bootstrap() {
       return;
     }
 
+    if (user.is_banned) {
+      res.status(403).json({ error: 'This account has been banned by an administrator.' });
+      return;
+    }
+
+    touchUserLastSeen(user.id);
+    const envAdmin = isEmailEnvAdmin(user.email);
+    const isAdmin = Boolean(user.is_admin) || envAdmin;
     const token = createSession(user.id, device || 'Web Browser');
     setAuthCookie(res, token);
     res.json({
@@ -293,7 +334,9 @@ async function bootstrap() {
         email: user.email,
         displayName: user.display_name,
         color: user.color,
-        storageDir: user.storage_dir,
+        storageDir: DEFAULT_MEDIA_DIR,
+        isAdmin,
+        envAdmin,
       },
     });
   });
@@ -306,10 +349,11 @@ async function bootstrap() {
     const sessions = db
       .prepare('SELECT device, created_at FROM sessions WHERE user_id = ? AND expires_at > ? ORDER BY created_at DESC')
       .all(req.user!.id, Date.now());
-    const uRow = db.prepare('SELECT storage_dir FROM users WHERE id = ?').get(req.user!.id) as
-      | { storage_dir: string | null }
-      | undefined;
-    res.json({ user: { ...req.user, storageDir: uRow?.storage_dir ?? null }, sessions });
+    res.json({ user: { ...req.user, storageDir: DEFAULT_MEDIA_DIR }, sessions });
+  });
+
+  app.post('/api/presence/heartbeat', authMiddleware, (_req: AuthedRequest, res) => {
+    res.json({ ok: true });
   });
 
   app.get('/api/public/share', (req, res) => {
@@ -444,12 +488,9 @@ async function bootstrap() {
     res.json({ ok: true, keybinds: clean });
   });
 
-  // --- Configurable Filesystem Storage Settings ---
+  // --- Docker-Managed Media Storage Settings (Read-Only) ---
 
   app.get('/api/settings/storage', authMiddleware, (req: AuthedRequest, res) => {
-    const uRow = db.prepare('SELECT storage_dir FROM users WHERE id = ?').get(req.user!.id) as
-      | { storage_dir: string | null }
-      | undefined;
     const activeDir = resolveUserMediaDir(req.user!.id);
     const files = db
       .prepare(
@@ -459,44 +500,18 @@ async function bootstrap() {
       .all(req.user!.id);
 
     res.json({
-      customStorageDir: uRow?.storage_dir || '',
+      customStorageDir: '',
       defaultMediaDir: DEFAULT_MEDIA_DIR,
       activeDir,
+      dockerManaged: true,
       files,
     });
   });
 
-  app.patch('/api/settings/storage', authMiddleware, (req: AuthedRequest, res) => {
-    const raw = typeof req.body?.storageDir === 'string' ? req.body.storageDir.trim() : '';
-    if (!raw) {
-      db.prepare('UPDATE users SET storage_dir = NULL WHERE id = ?').run(req.user!.id);
-      res.json({
-        ok: true,
-        customStorageDir: '',
-        activeDir: DEFAULT_MEDIA_DIR,
-      });
-      return;
-    }
-
-    try {
-      const resolved = path.resolve(raw);
-      fs.mkdirSync(resolved, { recursive: true });
-      // Verify writable
-      const probe = path.join(resolved, `.axiom_write_test_${Date.now()}`);
-      fs.writeFileSync(probe, 'ok');
-      fs.unlinkSync(probe);
-
-      db.prepare('UPDATE users SET storage_dir = ? WHERE id = ?').run(resolved, req.user!.id);
-      res.json({
-        ok: true,
-        customStorageDir: resolved,
-        activeDir: resolved,
-      });
-    } catch (err: any) {
-      res.status(400).json({
-        error: `Cannot write to directory "${raw}": ${err?.message || 'Permission denied'}`,
-      });
-    }
+  app.patch('/api/settings/storage', authMiddleware, (_req: AuthedRequest, res) => {
+    res.status(403).json({
+      error: 'Media and model storage location is configured via Docker environment (MEDIA_STORAGE_DIR) only.',
+    });
   });
 
   // --- Notebooks Routes ---
@@ -624,8 +639,8 @@ async function bootstrap() {
       res.status(404).json({ error: 'Notebook not found' });
       return;
     }
-    if (nb.owner_id !== req.user!.id) {
-      res.status(403).json({ error: 'Only the owner can rename this document' });
+    if (nb.owner_id !== req.user!.id && !req.user!.isAdmin) {
+      res.status(403).json({ error: 'Only the owner or admin can rename this document' });
       return;
     }
     const now = Date.now();
@@ -654,7 +669,7 @@ async function bootstrap() {
       if (req.user!.guestNotebookId === nb.id && nb.share_role !== 'none') {
         role = nb.share_role;
       }
-    } else if (nb.owner_id === req.user!.id) {
+    } else if (req.user!.isAdmin || nb.owner_id === req.user!.id) {
       role = 'owner';
     } else {
       const collab = db
@@ -686,12 +701,75 @@ async function bootstrap() {
       res.status(404).json({ error: 'Notebook not found' });
       return;
     }
-    if (nb.owner_id !== req.user!.id) {
-      res.status(403).json({ error: 'Only the owner can delete this notebook' });
+    if (nb.owner_id !== req.user!.id && !req.user!.isAdmin) {
+      res.status(403).json({ error: 'Only the owner or admin can delete this notebook' });
       return;
     }
+    closeRoomSockets(nbId, 'Sheet deleted');
     db.prepare('DELETE FROM notebooks WHERE id = ?').run(nbId);
     res.json({ ok: true });
+  });
+
+  // HTTP fallback endpoint for queued canvas ops when WebSocket reconnects or flushes before unload
+  app.post('/api/notebooks/:id/ops', authMiddleware, (req: AuthedRequest, res) => {
+    const nbId = String(req.params.id);
+    const rawOps = Array.isArray(req.body?.ops) ? req.body.ops : [];
+    const nb = db.prepare('SELECT id, owner_id, share_role, content_json FROM notebooks WHERE id = ?').get(nbId) as
+      | { id: string; owner_id: string; share_role: string; content_json: string }
+      | undefined;
+    if (!nb) {
+      res.status(404).json({ error: 'Notebook not found' });
+      return;
+    }
+
+    let role: 'owner' | 'editor' | 'commenter' | 'viewer' | null = null;
+    if (req.user!.isGuest) {
+      if (req.user!.guestNotebookId === nb.id && nb.share_role !== 'none') {
+        role = nb.share_role as any;
+      }
+    } else if (req.user!.isAdmin || nb.owner_id === req.user!.id) {
+      role = 'owner';
+    } else {
+      const collab = db
+        .prepare('SELECT role FROM notebook_collaborators WHERE notebook_id = ? AND user_id = ?')
+        .get(nb.id, req.user!.id) as { role: 'editor' | 'commenter' | 'viewer' } | undefined;
+      if (collab) role = collab.role;
+      else if (nb.share_role !== 'none') role = nb.share_role as any;
+    }
+
+    if (!role || role === 'viewer') {
+      res.status(403).json({ error: 'Write access required' });
+      return;
+    }
+
+    const ops: CollabOp[] = rawOps
+      .map((entry: any) => (entry && typeof entry === 'object' && 'op' in entry ? entry.op : entry))
+      .filter((op: any) => {
+        if (!op || typeof op.kind !== 'string') return false;
+        if (role === 'commenter') {
+          return op.kind === 'upsert-comment' || op.kind === 'delete-comment';
+        }
+        return true;
+      });
+
+    if (ops.length === 0) {
+      res.json({ ok: true, applied: 0 });
+      return;
+    }
+
+    const updatedAt = Date.now();
+    const doc = applyOpsToDoc(JSON.parse(nb.content_json), ops);
+    doc.updatedAt = updatedAt;
+    db.prepare('UPDATE notebooks SET title = ?, content_json = ?, updated_at = ? WHERE id = ?').run(
+      doc.title || 'Untitled',
+      JSON.stringify(doc),
+      updatedAt,
+      nbId
+    );
+    for (const op of ops) {
+      broadcastNotebookOp(nbId, op);
+    }
+    res.json({ ok: true, applied: ops.length, updatedAt });
   });
 
   app.post('/api/notebooks/join', authMiddleware, (req: AuthedRequest, res) => {
@@ -1019,7 +1097,291 @@ async function bootstrap() {
     }
   });
 
-  // --- Desmos 2D & 3D Import Helper ---
+  // --- Administrator Console Routes ---
+
+  app.get('/api/admin/overview', adminMiddleware, (_req: AuthedRequest, res) => {
+    const now = Date.now();
+    const ONLINE_WINDOW_MS = 65_000;
+    const wsClients = getActiveWsClients();
+    const wsByUser = new Map<
+      string,
+      {
+        devices: Set<string>;
+        sheets: Map<string, string>;
+        isGuest: boolean;
+        displayName: string;
+        username: string;
+        email: string;
+        color: string;
+        isAdmin: boolean;
+        envAdmin: boolean;
+      }
+    >();
+
+    const nbTitleRows = db.prepare('SELECT id, title FROM notebooks').all() as { id: string; title: string }[];
+    const nbTitleMap = new Map(nbTitleRows.map((r) => [r.id, r.title]));
+
+    for (const c of wsClients) {
+      let entry = wsByUser.get(c.userId);
+      if (!entry) {
+        entry = {
+          devices: new Set(),
+          sheets: new Map(),
+          isGuest: c.isGuest,
+          displayName: c.displayName,
+          username: c.username,
+          email: c.email,
+          color: c.color,
+          isAdmin: c.isAdmin,
+          envAdmin: c.envAdmin,
+        };
+        wsByUser.set(c.userId, entry);
+      }
+      if (c.device) entry.devices.add(c.device);
+      if (c.notebookId) entry.sheets.set(c.notebookId, nbTitleMap.get(c.notebookId) || 'Untitled Sheet');
+    }
+
+    const userRows = db
+      .prepare(
+        `SELECT u.id, u.username, u.email, u.display_name, u.color, u.is_admin, u.is_banned, u.last_seen_at, u.created_at,
+                (SELECT COUNT(*) FROM notebooks n WHERE n.owner_id = u.id) as sheet_count
+         FROM users u
+         ORDER BY u.created_at DESC`
+      )
+      .all() as any[];
+
+    const sessionDeviceRows = db
+      .prepare('SELECT user_id, device FROM sessions WHERE expires_at > ? ORDER BY created_at DESC')
+      .all(now) as { user_id: string; device: string }[];
+    const latestDeviceMap = new Map<string, string>();
+    for (const s of sessionDeviceRows) {
+      if (!latestDeviceMap.has(s.user_id)) latestDeviceMap.set(s.user_id, s.device);
+    }
+
+    const onlineUsers: any[] = [];
+    const users = userRows.map((u) => {
+      const envAdmin = isEmailEnvAdmin(u.email);
+      const isAdmin = Boolean(u.is_admin) || envAdmin;
+      const isBanned = Boolean(u.is_banned);
+      const wsInfo = wsByUser.get(u.id);
+      const lastSeenAt = Number(u.last_seen_at || 0);
+      const isOnline = !isBanned && (Boolean(wsInfo) || (lastSeenAt > 0 && now - lastSeenAt < ONLINE_WINDOW_MS));
+
+      if (isOnline) {
+        const devices = wsInfo ? Array.from(wsInfo.devices) : [latestDeviceMap.get(u.id) || 'Web'];
+        const sheets = wsInfo
+          ? Array.from(wsInfo.sheets.entries()).map(([notebookId, title]) => ({ notebookId, title }))
+          : [];
+        onlineUsers.push({
+          userId: u.id,
+          username: u.username,
+          email: u.email,
+          displayName: u.display_name,
+          color: u.color,
+          isAdmin,
+          envAdmin,
+          isGuest: false,
+          devices,
+          sheets,
+          lastSeenAt: wsInfo ? now : lastSeenAt,
+        });
+      }
+
+      return {
+        id: u.id,
+        username: u.username,
+        email: u.email,
+        displayName: u.display_name,
+        color: u.color,
+        isAdmin,
+        envAdmin,
+        isBanned,
+        isOnline,
+        createdAt: u.created_at,
+        lastSeenAt,
+        sheetCount: Number(u.sheet_count || 0),
+      };
+    });
+
+    // Also include active guests connected via WebSocket
+    for (const [uid, info] of wsByUser.entries()) {
+      if (!info.isGuest) continue;
+      onlineUsers.push({
+        userId: uid,
+        username: 'guest',
+        email: '(guest viewer)',
+        displayName: info.displayName,
+        color: info.color,
+        isAdmin: false,
+        envAdmin: false,
+        isGuest: true,
+        devices: Array.from(info.devices),
+        sheets: Array.from(info.sheets.entries()).map(([notebookId, title]) => ({ notebookId, title })),
+        lastSeenAt: now,
+      });
+    }
+
+    const nbRows = db
+      .prepare(
+        `SELECT n.id, n.title, n.owner_id, n.share_code, n.share_role, n.updated_at, n.content_json,
+                u.username as owner_username, u.email as owner_email, u.display_name as owner_display_name
+         FROM notebooks n
+         JOIN users u ON u.id = n.owner_id
+         ORDER BY n.updated_at DESC`
+      )
+      .all() as any[];
+
+    const notebooks = nbRows.map((n) => {
+      let strokeCount = 0;
+      let objectCount = 0;
+      try {
+        const parsed = JSON.parse(n.content_json);
+        strokeCount = Array.isArray(parsed.strokes) ? parsed.strokes.length : 0;
+        objectCount = Array.isArray(parsed.objects) ? parsed.objects.length : 0;
+      } catch {}
+      return {
+        id: n.id,
+        title: n.title,
+        ownerId: n.owner_id,
+        ownerUsername: n.owner_username,
+        ownerEmail: n.owner_email,
+        ownerDisplayName: n.owner_display_name,
+        shareCode: n.share_code,
+        shareRole: n.share_role,
+        updatedAt: n.updated_at,
+        strokeCount,
+        objectCount,
+      };
+    });
+
+    res.json({
+      adminEmailConfig: getAdminEmailConfig(),
+      signupsDisabled: areSignupsDisabled(),
+      defaultMediaDir: DEFAULT_MEDIA_DIR,
+      onlineUsers,
+      users,
+      notebooks,
+    });
+  });
+
+  app.patch('/api/admin/settings', adminMiddleware, (req: AuthedRequest, res) => {
+    if (typeof req.body?.signupsDisabled === 'boolean') {
+      setSignupsDisabled(req.body.signupsDisabled);
+    }
+    res.json({
+      ok: true,
+      signupsDisabled: areSignupsDisabled(),
+    });
+  });
+
+  app.patch('/api/admin/users/:id', adminMiddleware, (req: AuthedRequest, res) => {
+    const targetId = String(req.params.id);
+    const target = db.prepare('SELECT id, email, is_admin, is_banned FROM users WHERE id = ?').get(targetId) as
+      | { id: string; email: string; is_admin: number; is_banned: number }
+      | undefined;
+    if (!target) {
+      res.status(404).json({ error: 'User not found' });
+      return;
+    }
+
+    if (typeof req.body?.isBanned === 'boolean') {
+      if (targetId === req.user!.id && req.body.isBanned) {
+        res.status(400).json({ error: 'You cannot ban your own administrator account.' });
+        return;
+      }
+      if (isEmailEnvAdmin(target.email) && req.body.isBanned) {
+        res.status(400).json({ error: 'Cannot ban an account configured in Docker ADMIN_EMAIL.' });
+        return;
+      }
+      db.prepare('UPDATE users SET is_banned = ? WHERE id = ?').run(req.body.isBanned ? 1 : 0, targetId);
+      if (req.body.isBanned) {
+        db.prepare('DELETE FROM sessions WHERE user_id = ?').run(targetId);
+        disconnectUserSockets(targetId, 'Account banned by administrator');
+      }
+    }
+
+    if (typeof req.body?.isAdmin === 'boolean') {
+      if (isEmailEnvAdmin(target.email) && !req.body.isAdmin) {
+        res.status(400).json({ error: 'Docker ADMIN_EMAIL privileges cannot be revoked from the UI.' });
+        return;
+      }
+      if (targetId === req.user!.id && !req.body.isAdmin) {
+        res.status(400).json({ error: 'You cannot remove your own admin privileges.' });
+        return;
+      }
+      db.prepare('UPDATE users SET is_admin = ? WHERE id = ?').run(req.body.isAdmin ? 1 : 0, targetId);
+    }
+
+    const updated = db.prepare('SELECT is_admin, is_banned FROM users WHERE id = ?').get(targetId) as {
+      is_admin: number;
+      is_banned: number;
+    };
+    const envAdmin = isEmailEnvAdmin(target.email);
+    res.json({
+      ok: true,
+      isAdmin: Boolean(updated.is_admin) || envAdmin,
+      envAdmin,
+      isBanned: Boolean(updated.is_banned),
+    });
+  });
+
+  app.post('/api/admin/notebooks/:id/copy', adminMiddleware, (req: AuthedRequest, res) => {
+    const srcId = String(req.params.id);
+    const src = db.prepare('SELECT id, title, content_json FROM notebooks WHERE id = ?').get(srcId) as
+      | { id: string; title: string; content_json: string }
+      | undefined;
+    if (!src) {
+      res.status(404).json({ error: 'Source sheet not found' });
+      return;
+    }
+
+    const newId = crypto.randomUUID();
+    const newCode = crypto.randomBytes(4).toString('hex').toUpperCase();
+    const now = Date.now();
+    const copyTitle = `${src.title} (Copy)`;
+    let parsedContent: any;
+    try {
+      parsedContent = JSON.parse(src.content_json);
+    } catch {
+      parsedContent = createDefaultNotebookContent(newId, copyTitle);
+    }
+    parsedContent.id = newId;
+    parsedContent.title = copyTitle;
+    parsedContent.createdAt = now;
+    parsedContent.updatedAt = now;
+
+    db.prepare(
+      'INSERT INTO notebooks (id, owner_id, title, share_code, share_role, content_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+    ).run(newId, req.user!.id, copyTitle, newCode, 'editor', JSON.stringify(parsedContent), now, now);
+
+    res.status(201).json({
+      ok: true,
+      notebook: {
+        id: newId,
+        title: copyTitle,
+        ownerId: req.user!.id,
+        ownerName: req.user!.displayName,
+        role: 'owner',
+        shareCode: newCode,
+        shareRole: 'editor',
+        updatedAt: now,
+      },
+    });
+  });
+
+  app.delete('/api/admin/notebooks/:id', adminMiddleware, (req: AuthedRequest, res) => {
+    const nbId = String(req.params.id);
+    const exists = db.prepare('SELECT id FROM notebooks WHERE id = ?').get(nbId);
+    if (!exists) {
+      res.status(404).json({ error: 'Sheet not found' });
+      return;
+    }
+    closeRoomSockets(nbId, 'Sheet deleted by administrator');
+    db.prepare('DELETE FROM notebooks WHERE id = ?').run(nbId);
+    res.json({ ok: true });
+  });
+
+  // --- Desmos 2D, 3D & Scientific Import Helper ---
 
   app.post('/api/desmos/fetch', authMiddleware, async (req: AuthedRequest, res) => {
     const rawInput = String(req.body?.url || '').trim();

@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import type { Request, Response, NextFunction } from 'express';
-import { db, type DbUser } from './db.ts';
+import { db, isEmailEnvAdmin, touchUserLastSeen, type DbUser } from './db.ts';
 
 const USER_COLORS = [
   '#38bdf8',
@@ -118,7 +118,14 @@ export function createGuestSession(notebookId: string, displayName = 'Guest', de
 
 export function getUserByToken(
   token: string | undefined
-): (Omit<DbUser, 'password_hash'> & { device: string; isGuest?: boolean; guestNotebookId?: string }) | null {
+): (Omit<DbUser, 'password_hash'> & {
+  device: string;
+  isAdmin?: boolean;
+  envAdmin?: boolean;
+  isBanned?: boolean;
+  isGuest?: boolean;
+  guestNotebookId?: string;
+}) | null {
   if (!token) return null;
 
   if (token.startsWith('guest_')) {
@@ -150,6 +157,9 @@ export function getUserByToken(
       storage_dir: null,
       created_at: g.created_at,
       device: g.device,
+      isAdmin: false,
+      envAdmin: false,
+      isBanned: false,
       isGuest: true,
       guestNotebookId: g.notebook_id,
     };
@@ -157,12 +167,14 @@ export function getUserByToken(
 
   const row = db
     .prepare(
-      `SELECT u.id, u.username, u.email, u.display_name, u.color, u.storage_dir, u.created_at, s.device, s.expires_at
+      `SELECT u.id, u.username, u.email, u.display_name, u.color, u.storage_dir, u.is_admin, u.is_banned, u.last_seen_at, u.created_at, s.device, s.expires_at
        FROM sessions s
        JOIN users u ON u.id = s.user_id
        WHERE s.token = ?`
     )
-    .get(token) as (Omit<DbUser, 'password_hash'> & { device: string; expires_at: number }) | undefined;
+    .get(token) as
+    | (Omit<DbUser, 'password_hash'> & { device: string; expires_at: number })
+    | undefined;
 
   if (!row) return null;
   const now = Date.now();
@@ -170,10 +182,15 @@ export function getUserByToken(
     db.prepare('DELETE FROM sessions WHERE token = ?').run(token);
     return null;
   }
+  if (row.is_banned) {
+    db.prepare('DELETE FROM sessions WHERE user_id = ?').run(row.id);
+    return null;
+  }
   // Sliding expiration: extend active sessions automatically
   if (row.expires_at - now < USER_SESSION_TTL_MS - 1000 * 60 * 60 * 24) {
     db.prepare('UPDATE sessions SET expires_at = ? WHERE token = ?').run(now + USER_SESSION_TTL_MS, token);
   }
+  const envAdmin = isEmailEnvAdmin(row.email);
   return {
     id: row.id,
     username: row.username,
@@ -181,8 +198,13 @@ export function getUserByToken(
     display_name: row.display_name,
     color: row.color,
     storage_dir: row.storage_dir,
+    is_admin: row.is_admin,
+    is_banned: row.is_banned,
     created_at: row.created_at,
     device: row.device,
+    isAdmin: Boolean(row.is_admin) || envAdmin,
+    envAdmin,
+    isBanned: false,
   };
 }
 
@@ -194,6 +216,8 @@ export interface AuthedRequest extends Request {
     displayName: string;
     color: string;
     device: string;
+    isAdmin?: boolean;
+    envAdmin?: boolean;
     isGuest?: boolean;
     guestNotebookId?: string;
   };
@@ -211,6 +235,9 @@ export function authMiddleware(req: AuthedRequest, res: Response, next: NextFunc
     res.status(401).json({ error: 'Authentication required' });
     return;
   }
+  if (!user.isGuest) {
+    touchUserLastSeen(user.id);
+  }
   req.user = {
     id: user.id,
     username: user.username,
@@ -218,9 +245,21 @@ export function authMiddleware(req: AuthedRequest, res: Response, next: NextFunc
     displayName: user.display_name,
     color: user.color,
     device: user.device,
+    isAdmin: Boolean(user.isAdmin),
+    envAdmin: Boolean(user.envAdmin),
     isGuest: user.isGuest,
     guestNotebookId: user.guestNotebookId,
   };
   req.token = token;
   next();
+}
+
+export function adminMiddleware(req: AuthedRequest, res: Response, next: NextFunction) {
+  authMiddleware(req, res, () => {
+    if (!req.user?.isAdmin || req.user.isGuest) {
+      res.status(403).json({ error: 'Administrator access required' });
+      return;
+    }
+    next();
+  });
 }

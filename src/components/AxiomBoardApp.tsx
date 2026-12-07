@@ -10,7 +10,6 @@ import {
   Share2,
   Download,
   Layers,
-  FolderCog,
   Plus,
   LogOut,
   Wifi,
@@ -19,6 +18,7 @@ import {
   ZoomOut,
   RotateCcw,
   Settings,
+  ShieldCheck,
   Edit3,
   MoreVertical,
   LayoutGrid,
@@ -43,7 +43,8 @@ import type {
   Viewport,
 } from '../types/canvas';
 import { ApiError, api, getStoredToken, sendUserStateBeacon, setStoredToken, type UserNotebookViewState } from '../lib/api';
-import { CollabClient, type CollabOp } from '../lib/collab';
+import { CollabClient } from '../lib/collab';
+import { applyOpToDoc, type CollabOp } from '../lib/docOps';
 import { renderPdfFileToImages } from '../lib/pdf';
 import { clampRectToPagedBounds, getPageNumberAtWorldY, getPageStride, PAGE_OFFSET_Y } from '../lib/renderer';
 import { interpretHumanMath } from '../lib/mathInterpreter';
@@ -77,7 +78,7 @@ import { SimulationBuilderModal } from './SimulationBuilderModal';
 import { GraphModal } from './GraphModal';
 import { ExportModal } from './ExportModal';
 import { ShareModal } from './ShareModal';
-import { StorageSettingsModal } from './StorageSettingsModal';
+import { AdminModal } from './AdminModal';
 import { CameraCaptureModal } from './CameraCaptureModal';
 import { DashboardView } from './DashboardView';
 import { captureMultipleDesmosCards } from '../lib/captureDesmos';
@@ -97,6 +98,7 @@ export default function AxiomBoardApp({ initialSheetId }: { initialSheetId?: str
   const [shareRole, setShareRole] = useState<ShareLinkRole>('editor');
 
   const [wsStatus, setWsStatus] = useState<'connecting' | 'connected' | 'disconnected'>('disconnected');
+  const [pendingOpsCount, setPendingOpsCount] = useState(0);
   const [peers, setPeers] = useState<CollaboratorPresence[]>([]);
   const [remoteLiveStrokes, setRemoteLiveStrokes] = useState<Record<string, Stroke>>({});
 
@@ -125,7 +127,7 @@ export default function AxiomBoardApp({ initialSheetId }: { initialSheetId?: str
   const [editingGraphObj, setEditingGraphObj] = useState<GraphObject | null>(null);
   const [showExport, setShowExport] = useState(false);
   const [showShare, setShowShare] = useState(false);
-  const [showStorage, setShowStorage] = useState(false);
+  const [showAdmin, setShowAdmin] = useState(false);
   const [selectedStrokeIds, setSelectedStrokeIds] = useState<string[]>([]);
   const [showInkModal, setShowInkModal] = useState(false);
   const [inkModalStrokes, setInkModalStrokes] = useState<Stroke[]>([]);
@@ -204,6 +206,7 @@ export default function AxiomBoardApp({ initialSheetId }: { initialSheetId?: str
   const liveGraphTimes = useRef<Map<string, number>>(new Map());
   const savedViewStatesRef = useRef<Record<string, UserNotebookViewState>>({});
   const restoredNbRef = useRef<string | null>(null);
+  const wsInitNbRef = useRef<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const pdfInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -352,6 +355,18 @@ export default function AxiomBoardApp({ initialSheetId }: { initialSheetId?: str
     }
   }, [user, refreshNotebooks]);
 
+  // Keep user presence active in Admin online list across Dashboard & Editor
+  useEffect(() => {
+    if (!user || user.isGuest) return;
+    api.presenceHeartbeat().catch(() => {});
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        api.presenceHeartbeat().catch(() => {});
+      }
+    }, 25_000);
+    return () => clearInterval(timer);
+  }, [user]);
+
   const handleUpdateKeybinds = useCallback((next: KeybindMap) => {
     setKeybinds(next);
     if (typeof window !== 'undefined') {
@@ -390,53 +405,79 @@ export default function AxiomBoardApp({ initialSheetId }: { initialSheetId?: str
 
   useEffect(() => {
     if (!user || !activeNbId) return;
-
-    api
-      .getNotebook(activeNbId)
-      .then((meta) => {
-        setShareCode(meta.shareCode);
-        setShareRole(meta.shareRole);
-        setRole(meta.role);
-        setDoc(meta.document);
-        applySavedViewForNotebook(activeNbId, meta.document);
-        setUndoStack([]);
-        setRedoStack([]);
-      })
-      .catch((err) => showToast(err.message));
+    let cancelled = false;
+    wsInitNbRef.current = null;
 
     const client = new CollabClient(activeNbId, {
       onInit: (initDoc, initRole, initPresence) => {
+        if (cancelled) return;
+        wsInitNbRef.current = activeNbId;
         setDoc(initDoc);
         setRole(initRole);
         setPeers(initPresence);
         applySavedViewForNotebook(activeNbId, initDoc);
       },
-      onSyncDoc: (nextDoc) => setDoc(nextDoc),
-      onOp: (op) => {
-        setDoc((cur) => (cur ? applyOpToDoc(cur, op) : cur));
+      onSyncDoc: (nextDoc) => {
+        if (!cancelled) setDoc(nextDoc);
       },
-      onPresence: (p) => setPeers(p),
+      onOp: (op) => {
+        if (!cancelled) setDoc((cur) => (cur ? applyOpToDoc(cur, op) : cur));
+      },
+      onPresence: (p) => {
+        if (!cancelled) setPeers(p);
+      },
       onCursor: (peer) => {
-        setPeers((prev) => {
-          const exists = prev.some((x) => x.clientId === peer.clientId);
-          return exists
-            ? prev.map((x) => (x.clientId === peer.clientId ? { ...x, ...peer } : x))
-            : [...prev, peer];
-        });
+        if (!cancelled) {
+          setPeers((prev) => {
+            const exists = prev.some((x) => x.clientId === peer.clientId);
+            return exists
+              ? prev.map((x) => (x.clientId === peer.clientId ? { ...x, ...peer } : x))
+              : [...prev, peer];
+          });
+        }
       },
       onLiveStroke: (clientId, stroke) => {
-        setRemoteLiveStrokes((prev) => {
-          const next = { ...prev };
-          if (!stroke) delete next[clientId];
-          else next[clientId] = stroke;
-          return next;
-        });
+        if (!cancelled) {
+          setRemoteLiveStrokes((prev) => {
+            const next = { ...prev };
+            if (!stroke) delete next[clientId];
+            else next[clientId] = stroke;
+            return next;
+          });
+        }
       },
-      onStatus: setWsStatus,
+      onStatus: (s) => {
+        if (!cancelled) setWsStatus(s);
+      },
+      onPendingChange: (count) => {
+        if (!cancelled) setPendingOpsCount(count);
+      },
     });
 
     collabRef.current = client;
+
+    api
+      .getNotebook(activeNbId)
+      .then((meta) => {
+        if (cancelled) return;
+        setShareCode(meta.shareCode);
+        setShareRole(meta.shareRole);
+        setRole(meta.role);
+        // Never overwrite fresher WebSocket-synced state with a slower HTTP GET
+        if (wsInitNbRef.current !== activeNbId) {
+          const reconciled = client.reconcileDoc(meta.document);
+          setDoc(reconciled);
+          applySavedViewForNotebook(activeNbId, reconciled);
+          setUndoStack([]);
+          setRedoStack([]);
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) showToast(err.message);
+      });
+
     return () => {
+      cancelled = true;
       client.disconnect();
       collabRef.current = null;
     };
@@ -494,6 +535,7 @@ export default function AxiomBoardApp({ initialSheetId }: { initialSheetId?: str
   useEffect(() => {
     if (!user || !activeNbId) return;
     const flushBeacon = () => {
+      collabRef.current?.flushPendingWithBeacon();
       if (restoredNbRef.current !== activeNbId) return;
       const payload = buildViewStatePayload();
       if (payload) sendUserStateBeacon(payload);
@@ -649,7 +691,7 @@ export default function AxiomBoardApp({ initialSheetId }: { initialSheetId?: str
         showGraphModal ||
         showExport ||
         showShare ||
-        showStorage;
+        showAdmin;
       if (!user || modalOpen) return;
 
       const actionId = matchKeybind(e, keybinds);
@@ -751,7 +793,7 @@ export default function AxiomBoardApp({ initialSheetId }: { initialSheetId?: str
     showGraphModal,
     showExport,
     showShare,
-    showStorage,
+    showAdmin,
     zoomByFactor,
   ]);
 
@@ -1003,7 +1045,7 @@ export default function AxiomBoardApp({ initialSheetId }: { initialSheetId?: str
     showGraphModal ||
     (showExport && !capturingDesmosForExport) ||
     showShare ||
-    showStorage ||
+    showAdmin ||
     showCameraModal;
 
   const prepareAutoDesmosSnapshots = async (missingIds: string[]): Promise<Record<string, string>> => {
@@ -1209,7 +1251,7 @@ export default function AxiomBoardApp({ initialSheetId }: { initialSheetId?: str
             showToast(`Joined "${res.title}"!`);
           }}
           onOpenKeybinds={() => setShowKeybinds(true)}
-          onOpenStorage={() => setShowStorage(true)}
+          onOpenAdmin={user.isAdmin ? () => setShowAdmin(true) : undefined}
           onLogout={handleLogout}
           onToast={showToast}
         />
@@ -1416,9 +1458,15 @@ export default function AxiomBoardApp({ initialSheetId }: { initialSheetId?: str
               )}
 
               <div className="ab-topbar__divider ab-hide-mobile" style={{ height: 14 }} />
-              <span className="ab-row" style={{ gap: 5 }} title={`${peers.length} online`}>
+              <span
+                className="ab-row"
+                style={{ gap: 5 }}
+                title={pendingOpsCount > 0 ? `Retaining & syncing ${pendingOpsCount} change(s)` : `${peers.length} online`}
+              >
                 {wsStatus === 'connected' ? <Wifi size={14} color="#34d399" /> : <WifiOff size={14} color="#fbbf24" />}
-                <span className="ab-hide-mobile">{peers.length} online</span>
+                <span className="ab-hide-mobile">
+                  {pendingOpsCount > 0 ? `Syncing (${pendingOpsCount})` : `${peers.length} online`}
+                </span>
               </span>
             </div>
           </div>
@@ -1440,14 +1488,16 @@ export default function AxiomBoardApp({ initialSheetId }: { initialSheetId?: str
             >
               <Settings size={14} color="#38bdf8" /> <span>Settings</span>
             </button>
-            <button
-              onClick={() => setShowStorage(true)}
-              title="Media & Model Storage Location"
-              aria-label="Storage Settings"
-              className="ab-btn ab-btn--secondary ab-btn--icon ab-hide-mobile"
-            >
-              <FolderCog size={16} />
-            </button>
+            {user.isAdmin && !user.isGuest && (
+              <button
+                onClick={() => setShowAdmin(true)}
+                title="Administrator Console"
+                aria-label="Administrator Console"
+                className="ab-btn ab-btn--soft-indigo ab-btn--sm ab-hide-mobile"
+              >
+                <ShieldCheck size={14} color="#c4b5fd" /> <span>Admin</span>
+              </button>
+            )}
             <button
               onClick={() => setShowLayers((v) => !v)}
               title="Layers & Page Setup"
@@ -1518,16 +1568,18 @@ export default function AxiomBoardApp({ initialSheetId }: { initialSheetId?: str
                   >
                     <Settings size={14} /> Settings &amp; Keybinds
                   </button>
-                  <button
-                    onClick={() => {
-                      setShowMobileMenu(false);
-                      setShowStorage(true);
-                    }}
-                    className="ab-btn ab-btn--ghost"
-                    style={{ justifyContent: 'flex-start' }}
-                  >
-                    <FolderCog size={14} /> Storage Settings
-                  </button>
+                  {user.isAdmin && !user.isGuest && (
+                    <button
+                      onClick={() => {
+                        setShowMobileMenu(false);
+                        setShowAdmin(true);
+                      }}
+                      className="ab-btn ab-btn--ghost"
+                      style={{ justifyContent: 'flex-start' }}
+                    >
+                      <ShieldCheck size={14} color="#c4b5fd" /> Admin Console
+                    </button>
+                  )}
                   <button
                     onClick={() => {
                       setShowMobileMenu(false);
@@ -1925,7 +1977,15 @@ export default function AxiomBoardApp({ initialSheetId }: { initialSheetId?: str
         />
       )}
 
-      {showStorage && <StorageSettingsModal onClose={() => setShowStorage(false)} />}
+      {showAdmin && user.isAdmin && !user.isGuest && (
+        <AdminModal
+          currentUserId={user.id}
+          onOpenSheet={(id) => navigateToSheet(id)}
+          onRefreshMySheets={() => refreshNotebooks(activeNbId || undefined)}
+          onToast={showToast}
+          onClose={() => setShowAdmin(false)}
+        />
+      )}
 
       {showInkModal && doc && (
         <InkToMathModal
@@ -2080,86 +2140,4 @@ export default function AxiomBoardApp({ initialSheetId }: { initialSheetId?: str
       )}
     </div>
   );
-}
-
-function applyOpToDoc(doc: NotebookDocument, op: CollabOp): NotebookDocument {
-  if (op.kind === 'add-stroke') {
-    return {
-      ...doc,
-      strokes: [...doc.strokes.filter((s) => s.id !== op.stroke.id), op.stroke],
-    };
-  }
-  if (op.kind === 'add-strokes') {
-    const incoming = new Set(op.strokes.map((s) => s.id));
-    return {
-      ...doc,
-      strokes: [...doc.strokes.filter((s) => !incoming.has(s.id)), ...op.strokes],
-    };
-  }
-  if (op.kind === 'add-objects') {
-    const incoming = new Set(op.objects.map((o) => o.id));
-    return {
-      ...doc,
-      objects: [...doc.objects.filter((o) => !incoming.has(o.id)), ...op.objects],
-    };
-  }
-  if (op.kind === 'move-strokes') {
-    const set = new Set(op.ids);
-    return {
-      ...doc,
-      strokes: doc.strokes.map((s) =>
-        set.has(s.id)
-          ? { ...s, points: s.points.map((p) => ({ ...p, x: p.x + op.dx, y: p.y + op.dy })) }
-          : s
-      ),
-    };
-  }
-  if (op.kind === 'delete-strokes') {
-    const set = new Set(op.ids);
-    return { ...doc, strokes: doc.strokes.filter((s) => !set.has(s.id)) };
-  }
-  if (op.kind === 'upsert-object') {
-    const exists = doc.objects.some((o) => o.id === op.object.id);
-    return {
-      ...doc,
-      objects: exists
-        ? doc.objects.map((o) => (o.id === op.object.id ? op.object : o))
-        : [...doc.objects, op.object],
-    };
-  }
-  if (op.kind === 'delete-objects') {
-    const set = new Set(op.ids);
-    return { ...doc, objects: doc.objects.filter((o) => !set.has(o.id)) };
-  }
-  if (op.kind === 'upsert-comment') {
-    const list = doc.comments || [];
-    const exists = list.some((c) => c.id === op.comment.id);
-    return {
-      ...doc,
-      comments: exists
-        ? list.map((c) => (c.id === op.comment.id ? op.comment : c))
-        : [...list, op.comment],
-    };
-  }
-  if (op.kind === 'delete-comment') {
-    return { ...doc, comments: (doc.comments || []).filter((c) => c.id !== op.id) };
-  }
-  if (op.kind === 'update-meta') {
-    return {
-      ...doc,
-      title: op.title ?? doc.title,
-      mode: op.mode ?? doc.mode,
-      template: op.template ?? doc.template,
-      pageSizePreset: op.pageSizePreset ?? doc.pageSizePreset,
-      pageWidthIn: op.pageWidthIn ?? doc.pageWidthIn,
-      pageHeightIn: op.pageHeightIn ?? doc.pageHeightIn,
-      pageWidth: op.pageWidth ?? doc.pageWidth,
-      pageHeight: op.pageHeight ?? doc.pageHeight,
-      pageCount: op.pageCount ?? doc.pageCount,
-      infinitePages: op.infinitePages ?? doc.infinitePages,
-      seamlessExport: op.seamlessExport ?? doc.seamlessExport,
-      layers: op.layers ?? doc.layers,
-    };
-  }
-  return doc;
 }

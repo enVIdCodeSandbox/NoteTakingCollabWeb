@@ -1,8 +1,9 @@
 import { WebSocketServer, WebSocket } from 'ws';
 import type { Server as HttpServer } from 'node:http';
 import crypto from 'node:crypto';
-import { db, saveUserViewState } from './db.ts';
+import { db, saveUserViewState, touchUserLastSeen } from './db.ts';
 import { getUserByToken, parseCookieToken } from './auth.ts';
+import { applyOpToDoc, type CollabOp } from '../src/lib/docOps.ts';
 
 type Role = 'owner' | 'editor' | 'commenter' | 'viewer';
 
@@ -10,11 +11,16 @@ interface RoomClient {
   ws: WebSocket;
   clientId: string;
   userId: string;
+  username: string;
+  email: string;
   displayName: string;
   color: string;
   device: string;
   notebookId: string;
   role: Role;
+  isAdmin: boolean;
+  envAdmin: boolean;
+  isGuest: boolean;
   cursor?: { x: number; y: number };
   activeTool?: string;
 }
@@ -51,6 +57,54 @@ export function broadcastObjectInserted(notebookId: string, obj: unknown) {
   broadcastToRoom(notebookId, { type: 'op', op: { kind: 'upsert-object', object: obj } });
 }
 
+export function broadcastNotebookOp(notebookId: string, op: CollabOp) {
+  broadcastToRoom(notebookId, { type: 'op', op });
+}
+
+export function disconnectUserSockets(userId: string, reason = 'Account banned') {
+  for (const [nbId, room] of rooms.entries()) {
+    let changed = false;
+    for (const [cid, client] of room.entries()) {
+      if (client.userId === userId) {
+        room.delete(cid);
+        changed = true;
+        try {
+          client.ws.close(4003, reason);
+        } catch {}
+      }
+    }
+    if (changed) {
+      if (room.size === 0) rooms.delete(nbId);
+      else {
+        broadcastToRoom(nbId, { type: 'presence', presence: getPresenceList(nbId) });
+      }
+    }
+  }
+}
+
+export function closeRoomSockets(notebookId: string, reason = 'Sheet deleted') {
+  const room = rooms.get(notebookId);
+  if (!room) return;
+  for (const client of room.values()) {
+    try {
+      client.ws.close(4004, reason);
+    } catch {}
+  }
+  rooms.delete(notebookId);
+}
+
+export function getActiveWsClients(): RoomClient[] {
+  const list: RoomClient[] = [];
+  for (const room of rooms.values()) {
+    for (const client of room.values()) {
+      if (client.ws.readyState === WebSocket.OPEN) {
+        list.push(client);
+      }
+    }
+  }
+  return list;
+}
+
 export function setupWebSocket(server: HttpServer) {
   const wss = new WebSocketServer({ server, path: '/ws' });
   const heartbeatMap = new WeakMap<WebSocket, boolean>();
@@ -84,7 +138,7 @@ export function setupWebSocket(server: HttpServer) {
     const device = url.searchParams.get('device') || 'Web';
 
     const user = getUserByToken(token);
-    if (!user || !notebookId) {
+    if (!user || !notebookId || user.isBanned) {
       ws.close(4001, 'Unauthorized or missing notebookId');
       return;
     }
@@ -106,7 +160,7 @@ export function setupWebSocket(server: HttpServer) {
       ) {
         role = nb.share_role;
       }
-    } else if (nb.owner_id === user.id) {
+    } else if (user.isAdmin || nb.owner_id === user.id) {
       role = 'owner';
     } else {
       const collab = db
@@ -124,16 +178,23 @@ export function setupWebSocket(server: HttpServer) {
       return;
     }
 
+    if (!user.isGuest) touchUserLastSeen(user.id);
+
     const clientId = crypto.randomUUID();
     const client: RoomClient = {
       ws,
       clientId,
       userId: user.id,
+      username: user.username,
+      email: user.email,
       displayName: user.display_name,
       color: user.color,
       device,
       notebookId,
       role,
+      isAdmin: Boolean(user.isAdmin),
+      envAdmin: Boolean(user.envAdmin),
+      isGuest: Boolean(user.isGuest),
     };
 
     if (!rooms.has(notebookId)) {
@@ -242,63 +303,14 @@ export function setupWebSocket(server: HttpServer) {
         }
 
         if (msg.type === 'op' && msg.op) {
+          if (!client.isGuest) touchUserLastSeen(client.userId);
           const currentRow = db
             .prepare('SELECT content_json FROM notebooks WHERE id = ?')
             .get(notebookId) as { content_json: string } | undefined;
           if (!currentRow) return;
-          const doc = JSON.parse(currentRow.content_json);
-          const op = msg.op;
-
-          if (op.kind === 'add-stroke' && op.stroke) {
-            doc.strokes = [...(doc.strokes || []).filter((s: { id: string }) => s.id !== op.stroke.id), op.stroke];
-          } else if (op.kind === 'add-strokes' && Array.isArray(op.strokes)) {
-            const incomingIds = new Set(op.strokes.map((s: { id: string }) => s.id));
-            doc.strokes = [...(doc.strokes || []).filter((s: { id: string }) => !incomingIds.has(s.id)), ...op.strokes];
-          } else if (op.kind === 'add-objects' && Array.isArray(op.objects)) {
-            const incomingIds = new Set(op.objects.map((o: { id: string }) => o.id));
-            doc.objects = [...(doc.objects || []).filter((o: { id: string }) => !incomingIds.has(o.id)), ...op.objects];
-          } else if (op.kind === 'move-strokes' && Array.isArray(op.ids) && Number.isFinite(op.dx) && Number.isFinite(op.dy)) {
-            const set = new Set(op.ids);
-            doc.strokes = (doc.strokes || []).map((s: any) =>
-              set.has(s.id)
-                ? {
-                    ...s,
-                    points: (s.points || []).map((p: any) => ({ ...p, x: p.x + op.dx, y: p.y + op.dy })),
-                  }
-                : s
-            );
-          } else if (op.kind === 'delete-strokes' && Array.isArray(op.ids)) {
-            const set = new Set(op.ids);
-            doc.strokes = (doc.strokes || []).filter((s: { id: string }) => !set.has(s.id));
-          } else if (op.kind === 'upsert-object' && op.object) {
-            const idx = (doc.objects || []).findIndex((o: { id: string }) => o.id === op.object.id);
-            if (idx >= 0) doc.objects[idx] = op.object;
-            else doc.objects.push(op.object);
-          } else if (op.kind === 'delete-objects' && Array.isArray(op.ids)) {
-            const set = new Set(op.ids);
-            doc.objects = (doc.objects || []).filter((o: { id: string }) => !set.has(o.id));
-          } else if (op.kind === 'upsert-comment' && op.comment) {
-            const list = doc.comments || [];
-            const idx = list.findIndex((c: { id: string }) => c.id === op.comment.id);
-            if (idx >= 0) list[idx] = op.comment;
-            else list.push(op.comment);
-            doc.comments = list;
-          } else if (op.kind === 'delete-comment' && op.id) {
-            doc.comments = (doc.comments || []).filter((c: { id: string }) => c.id !== op.id);
-          } else if (op.kind === 'update-meta') {
-            if (op.title !== undefined) doc.title = op.title;
-            if (op.mode !== undefined) doc.mode = op.mode;
-            if (op.template !== undefined) doc.template = op.template;
-            if (op.pageSizePreset !== undefined) doc.pageSizePreset = op.pageSizePreset;
-            if (op.pageWidthIn !== undefined) doc.pageWidthIn = op.pageWidthIn;
-            if (op.pageHeightIn !== undefined) doc.pageHeightIn = op.pageHeightIn;
-            if (op.pageWidth !== undefined) doc.pageWidth = op.pageWidth;
-            if (op.pageHeight !== undefined) doc.pageHeight = op.pageHeight;
-            if (op.pageCount !== undefined) doc.pageCount = op.pageCount;
-            if (op.infinitePages !== undefined) doc.infinitePages = op.infinitePages;
-            if (op.seamlessExport !== undefined) doc.seamlessExport = op.seamlessExport;
-            if (op.layers !== undefined) doc.layers = op.layers;
-          }
+          const prevDoc = JSON.parse(currentRow.content_json);
+          const op = msg.op as CollabOp;
+          const doc = applyOpToDoc(prevDoc, op);
 
           doc.updatedAt = Date.now();
           db.prepare('UPDATE notebooks SET title = ?, content_json = ?, updated_at = ? WHERE id = ?').run(
@@ -308,6 +320,9 @@ export function setupWebSocket(server: HttpServer) {
             notebookId
           );
 
+          if (msg.opId && client.ws.readyState === WebSocket.OPEN) {
+            client.ws.send(JSON.stringify({ type: 'op-ack', opId: msg.opId }));
+          }
           broadcastToRoom(notebookId, { type: 'op', clientId, op }, clientId);
         }
       } catch (err) {

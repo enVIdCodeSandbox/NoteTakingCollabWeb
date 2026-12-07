@@ -5,7 +5,6 @@ import {
   Atom,
   Copy,
   Edit3,
-  FolderCog,
   Globe,
   LayoutGrid,
   List as ListIcon,
@@ -14,6 +13,7 @@ import {
   Plus,
   Search,
   Settings,
+  ShieldCheck,
   SlidersHorizontal,
   Sparkles,
   Trash2,
@@ -43,7 +43,7 @@ interface DashboardViewProps {
   onDeleteNotebook: (id: string) => Promise<void>;
   onJoinByCode: (code: string) => Promise<void>;
   onOpenKeybinds: () => void;
-  onOpenStorage: () => void;
+  onOpenAdmin?: () => void;
   onLogout: () => void;
   onToast: (msg: string) => void;
 }
@@ -121,7 +121,7 @@ export function DashboardView({
   onDeleteNotebook,
   onJoinByCode,
   onOpenKeybinds,
-  onOpenStorage,
+  onOpenAdmin,
   onLogout,
   onToast,
 }: DashboardViewProps) {
@@ -376,15 +376,17 @@ export function DashboardView({
           >
             <Settings size={14} color="#38bdf8" /> <span className="ab-hide-mobile">Settings</span>
           </button>
-          <button
-            type="button"
-            onClick={onOpenStorage}
-            title="Media Storage Location"
-            aria-label="Storage Settings"
-            className="ab-btn ab-btn--secondary ab-btn--icon ab-hide-mobile"
-          >
-            <FolderCog size={15} />
-          </button>
+          {user.isAdmin && onOpenAdmin && (
+            <button
+              type="button"
+              onClick={onOpenAdmin}
+              title="Administrator Console"
+              aria-label="Administrator Console"
+              className="ab-btn ab-btn--soft-indigo ab-btn--sm"
+            >
+              <ShieldCheck size={14} color="#c4b5fd" /> <span className="ab-hide-mobile">Admin</span>
+            </button>
+          )}
           <div className="ab-dash__user-pill ab-hide-mobile">
             <span className="ab-dash__user-dot" style={{ backgroundColor: user.color }} />
             <span className="ab-truncate" style={{ maxWidth: 110 }}>{user.displayName}</span>
