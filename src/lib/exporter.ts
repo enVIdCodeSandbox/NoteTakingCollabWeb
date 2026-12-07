@@ -233,9 +233,10 @@ const DESMOS_PALETTE = ['#c74440', '#2d70b3', '#388c46', '#6042a6', '#fa7e19', '
 
 function desmosLatexToGraphExpr(
   rawLatex: string,
-  dimension: '2d' | '3d',
+  dimension: '2d' | '3d' | 'scientific',
   idx: number
 ): GraphObject['expressions'][number] | null {
+  if (dimension === 'scientific') return null;
   let s = rawLatex.trim();
   if (!s) return null;
   // Convert basic Desmos LaTeX into mathInterpreter-compatible JS expression
@@ -328,6 +329,22 @@ async function renderDesmosObjectToCtx(
       ctx.restore();
       return;
     }
+  }
+
+  // Priority 2: Fallback card for Scientific Calculator when no snapshot was captured
+  if (obj.dimension === 'scientific') {
+    ctx.fillStyle = '#f8fafc';
+    ctx.fillRect(obj.x + 1, bodyY, bodyW - 2, bodyH - 1);
+    ctx.fillStyle = '#0f172a';
+    ctx.font = 'bold 14px sans-serif';
+    ctx.fillText('Desmos Scientific Calculator', obj.x + 18, bodyY + 30, bodyW - 36);
+    ctx.fillStyle = '#64748b';
+    ctx.font = '12px sans-serif';
+    ctx.fillText('No graph view — expression evaluator card.', obj.x + 18, bodyY + 50, bodyW - 36);
+    ctx.fillStyle = '#94a3b8';
+    ctx.font = '11px sans-serif';
+    ctx.fillText('Tip: Export captures live calculator view automatically.', obj.x + 18, bodyY + 70, bodyW - 36);
+    return;
   }
 
   // Priority 2: Vector Desmos-style visual view (expression sidebar + light Cartesian/3D graph)

@@ -1878,10 +1878,16 @@ export function CanvasViewport({
                 <div onPointerDown={(e) => startObjDrag(e, dObj, 'move')} className="ab-desmos-card__header">
                   <div className="ab-row" style={{ minWidth: 0 }}>
                     <span
-                      className={`ab-badge ${dObj.dimension === '3d' ? 'ab-badge--violet' : 'ab-badge--emerald'}`}
+                      className={`ab-badge ${
+                        dObj.dimension === '3d'
+                          ? 'ab-badge--violet'
+                          : dObj.dimension === 'scientific'
+                            ? 'ab-badge--amber'
+                            : 'ab-badge--emerald'
+                      }`}
                       style={{ padding: '1px 6px', fontSize: 10 }}
                     >
-                      Desmos {dObj.dimension.toUpperCase()}
+                      Desmos {dObj.dimension === 'scientific' ? 'SCI' : dObj.dimension.toUpperCase()}
                     </span>
                     <span className="ab-truncate" style={{ fontSize: 12, fontWeight: 600 }}>
                       {dObj.title}

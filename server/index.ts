@@ -1023,7 +1023,14 @@ async function bootstrap() {
 
   app.post('/api/desmos/fetch', authMiddleware, async (req: AuthedRequest, res) => {
     const rawInput = String(req.body?.url || '').trim();
-    const preferredDim = req.body?.dimension === '3d' ? '3d' : req.body?.dimension === '2d' ? '2d' : undefined;
+    const preferredDim =
+      req.body?.dimension === '3d'
+        ? '3d'
+        : req.body?.dimension === 'scientific'
+          ? 'scientific'
+          : req.body?.dimension === '2d'
+            ? '2d'
+            : undefined;
 
     // Allow pasting either a Desmos URL or an <iframe src="..."> snippet
     let candidateUrl = rawInput;
@@ -1031,11 +1038,23 @@ async function bootstrap() {
     if (iframeMatch) candidateUrl = iframeMatch[1];
 
     if (!candidateUrl) {
-      const dim = preferredDim || '2d';
-      const blankUrl = dim === '3d' ? 'https://www.desmos.com/3d' : 'https://www.desmos.com/calculator';
+      const dim: '2d' | '3d' | 'scientific' =
+        preferredDim === '3d' || preferredDim === 'scientific' ? preferredDim : '2d';
+      const blankUrl =
+        dim === '3d'
+          ? 'https://www.desmos.com/3d'
+          : dim === 'scientific'
+            ? 'https://www.desmos.com/scientific'
+            : 'https://www.desmos.com/calculator';
+      const blankTitle =
+        dim === '3d'
+          ? 'Desmos 3D Calculator'
+          : dim === 'scientific'
+            ? 'Desmos Scientific Calculator'
+            : 'Desmos 2D Graphing Calculator';
       res.json({
         dimension: dim,
-        title: dim === '3d' ? 'Desmos 3D Calculator' : 'Desmos 2D Graphing Calculator',
+        title: blankTitle,
         url: blankUrl,
         embedUrl: blankUrl,
         extractedExpressions: [],
@@ -1051,7 +1070,10 @@ async function bootstrap() {
     try {
       parsed = new URL(candidateUrl);
     } catch {
-      res.status(400).json({ error: 'Invalid URL. Paste a Desmos 2D or 3D link (e.g. https://www.desmos.com/calculator/... or https://www.desmos.com/3d/...).' });
+      res.status(400).json({
+        error:
+          'Invalid URL. Paste a Desmos 2D, 3D, or Scientific link (e.g. https://www.desmos.com/calculator/..., /3d/..., or /scientific).',
+      });
       return;
     }
 
@@ -1061,14 +1083,22 @@ async function bootstrap() {
       return;
     }
 
-    const is3d = parsed.pathname.startsWith('/3d') || preferredDim === '3d';
-    const dimension: '2d' | '3d' = is3d ? '3d' : '2d';
-    const cleanPath = parsed.pathname.replace(/\/+$/, '') || (dimension === '3d' ? '/3d' : '/calculator');
+    const isSci = parsed.pathname.startsWith('/scientific') || preferredDim === 'scientific';
+    const is3d = !isSci && (parsed.pathname.startsWith('/3d') || preferredDim === '3d');
+    const dimension: '2d' | '3d' | 'scientific' = isSci ? 'scientific' : is3d ? '3d' : '2d';
+    const cleanPath =
+      parsed.pathname.replace(/\/+$/, '') ||
+      (dimension === 'scientific' ? '/scientific' : dimension === '3d' ? '/3d' : '/calculator');
     const canonicalUrl = `https://www.desmos.com${cleanPath}`;
     // Omit ?embed so the Desmos equation sidebar stays editable and collapsible (<< toggle)
     const embedUrl = canonicalUrl;
 
-    let title = dimension === '3d' ? 'Desmos 3D Graph' : 'Desmos 2D Graph';
+    let title =
+      dimension === 'scientific'
+        ? 'Desmos Scientific Calculator'
+        : dimension === '3d'
+          ? 'Desmos 3D Graph'
+          : 'Desmos 2D Graph';
     const extractedExpressions: string[] = [];
     let thumbUrl: string | undefined;
     let xRange: [number, number] | undefined;

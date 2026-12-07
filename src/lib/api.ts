@@ -288,9 +288,9 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
-  fetchDesmos: (url: string, dimension?: '2d' | '3d') =>
+  fetchDesmos: (url: string, dimension?: '2d' | '3d' | 'scientific') =>
     request<{
-      dimension: '2d' | '3d';
+      dimension: '2d' | '3d' | 'scientific';
       title: string;
       url: string;
       embedUrl: string;

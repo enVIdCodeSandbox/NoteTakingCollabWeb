@@ -687,6 +687,9 @@ export default function AxiomBoardApp({ initialSheetId }: { initialSheetId?: str
         case 'action.insertDesmos3d':
           if (isEditor) quickInsertDesmos('3d');
           break;
+        case 'action.insertDesmosSci':
+          if (isEditor) quickInsertDesmos('scientific');
+          break;
         case 'action.openSim':
           if (isEditor) setShowSimPicker(true);
           break;
@@ -1099,10 +1102,24 @@ export default function AxiomBoardApp({ initialSheetId }: { initialSheetId?: str
     setAutoFocusMathTrigger({ id, nonce: Date.now() });
   };
 
-  const quickInsertDesmos = (dimension: '2d' | '3d') => {
+  const quickInsertDesmos = (dimension: '2d' | '3d' | 'scientific') => {
     if (!doc) return;
-    const pos = findNonOverlappingPos(640, 420);
-    const url = dimension === '3d' ? 'https://www.desmos.com/3d' : 'https://www.desmos.com/calculator';
+    const isSci = dimension === 'scientific';
+    const w = isSci ? 520 : 640;
+    const h = isSci ? 390 : 420;
+    const pos = findNonOverlappingPos(w, h);
+    const url =
+      dimension === '3d'
+        ? 'https://www.desmos.com/3d'
+        : isSci
+          ? 'https://www.desmos.com/scientific'
+          : 'https://www.desmos.com/calculator';
+    const title =
+      dimension === '3d'
+        ? 'Desmos 3D Calculator'
+        : isSci
+          ? 'Desmos Scientific Calculator'
+          : 'Desmos 2D Graphing Calculator';
     mutateDoc({
       kind: 'upsert-object',
       object: {
@@ -1110,16 +1127,16 @@ export default function AxiomBoardApp({ initialSheetId }: { initialSheetId?: str
         layerId: activeLayerId,
         type: 'desmos',
         dimension,
-        title: dimension === '3d' ? 'Desmos 3D Calculator' : 'Desmos 2D Graphing Calculator',
+        title,
         url,
         embedUrl: url,
         x: pos.x,
         y: pos.y,
-        width: 640,
-        height: 420,
+        width: w,
+        height: h,
       },
     });
-    showToast(`Inserted live Desmos ${dimension.toUpperCase()} calculator!`);
+    showToast(`Inserted live Desmos ${isSci ? 'Scientific' : dimension.toUpperCase()} calculator!`);
   };
 
   const findNonOverlappingPos = (w: number, h: number) => {
@@ -1665,6 +1682,7 @@ export default function AxiomBoardApp({ initialSheetId }: { initialSheetId?: str
                 }}
                 onQuickDesmos2d={() => quickInsertDesmos('2d')}
                 onQuickDesmos3d={() => quickInsertDesmos('3d')}
+                onQuickDesmosSci={() => quickInsertDesmos('scientific')}
                 onUploadFileClick={() => fileInputRef.current?.click()}
                 onImportSketch={() => {
                   setSketchImportFile(null);

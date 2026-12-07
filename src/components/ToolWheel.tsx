@@ -64,6 +64,7 @@ interface ToolWheelProps {
   onOpenGraph: () => void;
   onQuickDesmos2d: () => void;
   onQuickDesmos3d: () => void;
+  onQuickDesmosSci: () => void;
   onOpenSim: () => void;
   onUploadFileClick: () => void;
   onImportSketch: () => void;
@@ -120,6 +121,7 @@ export function ToolWheel({
   onOpenGraph,
   onQuickDesmos2d,
   onQuickDesmos3d,
+  onQuickDesmosSci,
   onOpenSim,
   onUploadFileClick,
   onImportSketch,
@@ -246,6 +248,15 @@ export function ToolWheel({
                 <span className="ab-dock-mini-tag">3D</span>
               </DockBtn>
             </div>
+            <DockBtn
+              label="Desmos Scientific Calc"
+              shortcut={k('action.insertDesmosSci')}
+              ariaLabel="Insert Desmos Scientific Calculator"
+              onClick={onQuickDesmosSci}
+              className="ab-tool-dock__btn--desmos-sci"
+            >
+              <span className="ab-dock-mini-tag">Sci</span>
+            </DockBtn>
             <DockBtn
               label="Science Simulation"
               shortcut={k('action.openSim')}

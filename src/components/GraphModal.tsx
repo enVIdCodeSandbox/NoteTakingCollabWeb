@@ -25,7 +25,7 @@ interface GraphModalProps {
     pitch?: number;
   }) => void;
   onInsertDesmos: (desmosData: {
-    dimension: '2d' | '3d';
+    dimension: '2d' | '3d' | 'scientific';
     title: string;
     url: string;
     embedUrl: string;
@@ -63,11 +63,11 @@ export function GraphModal({
 
   // Desmos import state
   const [desmosUrl, setDesmosUrl] = useState('');
-  const [desmosDim, setDesmosDim] = useState<'2d' | '3d'>('2d');
+  const [desmosDim, setDesmosDim] = useState<'2d' | '3d' | 'scientific'>('2d');
   const [desmosLoading, setDesmosLoading] = useState(false);
   const [desmosErr, setDesmosErr] = useState('');
   const [desmosPreview, setDesmosPreview] = useState<{
-    dimension: '2d' | '3d';
+    dimension: '2d' | '3d' | 'scientific';
     title: string;
     url: string;
     embedUrl: string;
@@ -106,7 +106,7 @@ export function GraphModal({
     return () => cancelAnimationFrame(raf);
   }, [tab, interpreted, yaw, pitch]);
 
-  const handleFetchDesmos = async (overrideUrl?: string, overrideDim?: '2d' | '3d') => {
+  const handleFetchDesmos = async (overrideUrl?: string, overrideDim?: '2d' | '3d' | 'scientific') => {
     setDesmosErr('');
     setDesmosLoading(true);
     try {
@@ -126,9 +126,9 @@ export function GraphModal({
           <div className="ab-row">
             <LineChart size={20} color="#38bdf8" />
             <div>
-              <h2>Smart Math/Physics Grapher & Desmos 2D/3D Import</h2>
+              <h2>Smart Math/Physics Grapher &amp; Desmos Import</h2>
               <p>
-                Write natural math or physics descriptions to auto-graph in 2D/3D, or embed interactive Desmos 2D & 3D calculators.
+                Write natural math or physics descriptions to auto-graph in 2D/3D, or embed interactive Desmos 2D, 3D, or Scientific calculators.
               </p>
             </div>
           </div>
@@ -145,7 +145,7 @@ export function GraphModal({
             </button>
             <button onClick={() => setTab('desmos')} className={tab === 'desmos' ? 'is-active-emerald' : ''}>
               <Globe size={13} style={{ marginRight: 5, verticalAlign: '-2px' }} />
-              Import Desmos (2D & 3D)
+              Import Desmos (2D / 3D / Sci)
             </button>
           </div>
 
@@ -226,24 +226,25 @@ export function GraphModal({
             <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
               <div className="ab-card-box">
                 <label className="ab-label" style={{ marginBottom: 0 }}>
-                  Paste a Desmos 2D or 3D URL (or &lt;iframe&gt; embed)
+                  Paste a Desmos 2D, 3D, or Scientific URL (or &lt;iframe&gt; embed)
                 </label>
                 <div className="ab-row ab-row--wrap">
                   <input
                     value={desmosUrl}
                     onChange={(e) => setDesmosUrl(e.target.value)}
-                    placeholder="https://www.desmos.com/calculator/... or https://www.desmos.com/3d/..."
+                    placeholder="https://www.desmos.com/calculator, /3d, or /scientific"
                     className="ab-input"
                     style={{ flex: 1, minWidth: 200 }}
                   />
                   <select
                     value={desmosDim}
-                    onChange={(e) => setDesmosDim(e.target.value as '2d' | '3d')}
+                    onChange={(e) => setDesmosDim(e.target.value as '2d' | '3d' | 'scientific')}
                     className="ab-select"
-                    style={{ width: 98 }}
+                    style={{ width: 112 }}
                   >
                     <option value="2d">2D</option>
                     <option value="3d">3D</option>
+                    <option value="scientific">Scientific</option>
                   </select>
                   <button
                     type="button"
@@ -278,6 +279,17 @@ export function GraphModal({
                   >
                     + Blank Desmos 3D Calculator
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDesmosUrl('https://www.desmos.com/scientific');
+                      setDesmosDim('scientific');
+                      handleFetchDesmos('https://www.desmos.com/scientific', 'scientific');
+                    }}
+                    className="ab-btn ab-btn--secondary ab-btn--sm"
+                  >
+                    + Blank Desmos Scientific Calculator
+                  </button>
                 </div>
               </div>
 
@@ -287,8 +299,16 @@ export function GraphModal({
                 <div className="ab-card-box">
                   <div className="ab-row ab-row--between">
                     <div className="ab-row">
-                      <span className={`ab-badge ${desmosPreview.dimension === '3d' ? 'ab-badge--violet' : 'ab-badge--emerald'}`}>
-                        Desmos {desmosPreview.dimension.toUpperCase()}
+                      <span
+                        className={`ab-badge ${
+                          desmosPreview.dimension === '3d'
+                            ? 'ab-badge--violet'
+                            : desmosPreview.dimension === 'scientific'
+                              ? 'ab-badge--amber'
+                              : 'ab-badge--emerald'
+                        }`}
+                      >
+                        Desmos {desmosPreview.dimension === 'scientific' ? 'SCI' : desmosPreview.dimension.toUpperCase()}
                       </span>
                       <strong style={{ fontSize: 13 }}>{desmosPreview.title}</strong>
                     </div>
@@ -353,7 +373,8 @@ export function GraphModal({
               onClick={() => desmosPreview && onInsertDesmos(desmosPreview)}
               className="ab-btn ab-btn--emerald"
             >
-              <Check size={15} /> Insert Desmos {desmosPreview?.dimension.toUpperCase() || ''} Graph
+              <Check size={15} /> Insert Desmos{' '}
+              {desmosPreview?.dimension === 'scientific' ? 'Scientific' : desmosPreview?.dimension.toUpperCase() || ''}
             </button>
           )}
         </div>

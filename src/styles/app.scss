@@ -1008,6 +1008,11 @@ button {
       color: #c4b5fd;
       &:hover { background: rgba(139, 92, 246, 0.4); color: #ffffff; }
     }
+    &--desmos-sci {
+      background: rgba(245, 158, 11, 0.18);
+      color: #fcd34d;
+      &:hover { background: rgba(245, 158, 11, 0.36); color: #ffffff; }
+    }
   }
 }
 

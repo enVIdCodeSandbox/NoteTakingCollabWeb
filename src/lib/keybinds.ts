@@ -28,6 +28,7 @@ export type KeybindActionId =
   | 'action.openGraph'
   | 'action.insertDesmos2d'
   | 'action.insertDesmos3d'
+  | 'action.insertDesmosSci'
   | 'action.openSim'
   | 'action.importSketch'
   | 'action.uploadMedia'
@@ -77,6 +78,7 @@ export const KEYBIND_DEFS: KeybindDef[] = [
   { id: 'action.openGraph', label: 'Graph Text / Import Desmos', category: 'STEM & Modals', defaultCombo: 'G' },
   { id: 'action.insertDesmos2d', label: 'Quick Insert Desmos 2D', category: 'STEM & Modals', defaultCombo: 'Alt+2' },
   { id: 'action.insertDesmos3d', label: 'Quick Insert Desmos 3D', category: 'STEM & Modals', defaultCombo: 'Alt+3' },
+  { id: 'action.insertDesmosSci', label: 'Quick Insert Desmos Scientific', category: 'STEM & Modals', defaultCombo: 'Alt+1' },
   { id: 'action.openSim', label: 'Insert / Build Science Simulation', category: 'STEM & Modals', defaultCombo: 'S' },
   { id: 'action.importSketch', label: 'Import Sketch (Freeform / Concepts / SVG)', category: 'STEM & Modals', defaultCombo: 'I' },
   { id: 'action.uploadMedia', label: 'Upload Image, Video, PDF, or File', category: 'STEM & Modals', defaultCombo: 'U' },

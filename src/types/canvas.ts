@@ -207,9 +207,11 @@ export interface GraphObject extends BaseCanvasObject {
   pitch?: number;
 }
 
+export type DesmosMode = '2d' | '3d' | 'scientific';
+
 export interface DesmosObject extends BaseCanvasObject {
   type: 'desmos';
-  dimension: '2d' | '3d';
+  dimension: DesmosMode;
   title: string;
   url: string;
   embedUrl: string;
