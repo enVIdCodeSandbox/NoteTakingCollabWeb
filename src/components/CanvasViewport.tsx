@@ -52,6 +52,7 @@ interface CanvasViewportProps {
   eraserMode?: EraserMode;
   stylusBindings?: StylusButtonMap;
   doubleClickEquation?: boolean;
+  middleClickPan?: boolean;
   onEffectiveToolChange?: (effectiveTool: ToolType) => void;
   autoFocusMathTrigger?: { id: string; nonce: number } | null;
   color: string;
@@ -169,6 +170,7 @@ export function CanvasViewport({
   eraserMode = 'partial',
   stylusBindings,
   doubleClickEquation = true,
+  middleClickPan = false,
   onEffectiveToolChange,
   autoFocusMathTrigger,
   color,
@@ -285,7 +287,9 @@ export function CanvasViewport({
     if ((buttons & 2) !== 0 && (pointerType === 'pen' || pointerType === 'mouse') && map.barrel1 !== 'none') {
       return map.barrel1;
     }
-    if ((buttons & 4) !== 0 && map.barrel2 !== 'none') return map.barrel2;
+    if ((buttons & 4) !== 0 && map.barrel2 !== 'none' && (pointerType === 'pen' || middleClickPan)) {
+      return map.barrel2;
+    }
     return null;
   };
 
@@ -879,7 +883,12 @@ export function CanvasViewport({
       return;
     }
 
-    if (e.button === 1 || activeTool === 'hand' || spaceDown) {
+    if (e.button === 1 && !middleClickPan) {
+      e.preventDefault();
+      return;
+    }
+
+    if ((e.button === 1 && middleClickPan) || activeTool === 'hand' || spaceDown) {
       panningRef.current = {
         startX: e.clientX,
         startY: e.clientY,
@@ -1344,6 +1353,12 @@ export function CanvasViewport({
         setStylusOverrideTool(null);
       }}
       onContextMenu={(e) => e.preventDefault()}
+      onMouseDown={(e) => {
+        if (e.button === 1) e.preventDefault();
+      }}
+      onAuxClick={(e) => {
+        if (e.button === 1) e.preventDefault();
+      }}
       onDoubleClick={handleDoubleClickCanvas}
       onDragOver={(e) => e.preventDefault()}
       onDrop={(e) => {

@@ -21,6 +21,8 @@ interface KeybindsModalProps {
   onChangeStylusBindings?: (next: StylusButtonMap) => void;
   doubleClickEquation?: boolean;
   onChangeDoubleClickEquation?: (enabled: boolean) => void;
+  middleClickPan?: boolean;
+  onChangeMiddleClickPan?: (enabled: boolean) => void;
   onClose: () => void;
 }
 
@@ -39,6 +41,8 @@ export function KeybindsModal({
   onChangeStylusBindings,
   doubleClickEquation = true,
   onChangeDoubleClickEquation,
+  middleClickPan = false,
+  onChangeMiddleClickPan,
   onClose,
 }: KeybindsModalProps) {
   const [search, setSearch] = useState('');
@@ -106,22 +110,48 @@ export function KeybindsModal({
         </div>
 
         <div className="ab-modal__body">
-          {onChangeDoubleClickEquation && (
+          {(onChangeDoubleClickEquation || onChangeMiddleClickPan) && (
             <div className="ab-card-box" style={{ marginBottom: 12, borderColor: 'rgba(56, 189, 248, 0.35)' }}>
-              <div className="ab-row ab-row--between ab-row--wrap" style={{ gap: 8 }}>
-                <label className="ab-row" style={{ gap: 9, cursor: 'pointer' }}>
-                  <input
-                    type="checkbox"
-                    checked={doubleClickEquation}
-                    onChange={(e) => onChangeDoubleClickEquation(e.target.checked)}
-                    style={{ width: 16, height: 16, accentColor: '#38bdf8', cursor: 'pointer' }}
-                  />
-                  <strong style={{ fontSize: 13.5 }}>Double-click empty canvas to insert equation</strong>
-                </label>
-                <span className="ab-muted" style={{ fontSize: 11.5 }}>
-                  Double-clicking existing math or text boxes still edits them.
-                </span>
-              </div>
+              {onChangeDoubleClickEquation && (
+                <div className="ab-row ab-row--between ab-row--wrap" style={{ gap: 8 }}>
+                  <label className="ab-row" style={{ gap: 9, cursor: 'pointer' }}>
+                    <input
+                      type="checkbox"
+                      checked={doubleClickEquation}
+                      onChange={(e) => onChangeDoubleClickEquation(e.target.checked)}
+                      style={{ width: 16, height: 16, accentColor: '#38bdf8', cursor: 'pointer' }}
+                    />
+                    <strong style={{ fontSize: 13.5 }}>Double-click empty canvas to insert equation</strong>
+                  </label>
+                  <span className="ab-muted" style={{ fontSize: 11.5 }}>
+                    Double-clicking existing math or text boxes still edits them.
+                  </span>
+                </div>
+              )}
+              {onChangeMiddleClickPan && (
+                <div
+                  className="ab-row ab-row--between ab-row--wrap"
+                  style={{
+                    gap: 8,
+                    marginTop: onChangeDoubleClickEquation ? 10 : 0,
+                    paddingTop: onChangeDoubleClickEquation ? 10 : 0,
+                    borderTop: onChangeDoubleClickEquation ? '1px solid rgba(148, 163, 184, 0.16)' : undefined,
+                  }}
+                >
+                  <label className="ab-row" style={{ gap: 9, cursor: 'pointer' }}>
+                    <input
+                      type="checkbox"
+                      checked={middleClickPan}
+                      onChange={(e) => onChangeMiddleClickPan(e.target.checked)}
+                      style={{ width: 16, height: 16, accentColor: '#38bdf8', cursor: 'pointer' }}
+                    />
+                    <strong style={{ fontSize: 13.5 }}>Middle-click drag to pan / scroll canvas</strong>
+                  </label>
+                  <span className="ab-muted" style={{ fontSize: 11.5 }}>
+                    Off by default to prevent accidental page scrolling when middle-clicking.
+                  </span>
+                </div>
+              )}
             </div>
           )}
 
@@ -270,6 +300,7 @@ export function KeybindsModal({
               onChangeKeybinds(getDefaultKeybinds());
               onChangeStylusBindings?.(getDefaultStylusBindings());
               onChangeDoubleClickEquation?.(true);
+              onChangeMiddleClickPan?.(false);
             }}
             className="ab-btn ab-btn--secondary"
           >

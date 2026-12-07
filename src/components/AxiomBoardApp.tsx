@@ -187,6 +187,14 @@ export default function AxiomBoardApp({ initialSheetId }: { initialSheetId?: str
       return false;
     }
   });
+  const [middleClickPan, setMiddleClickPan] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    try {
+      return localStorage.getItem('axiomboard_middle_click_pan') === 'true';
+    } catch {
+      return false;
+    }
+  });
   const [toast, setToast] = useState('');
 
   const canvasWrapRef = useRef<HTMLDivElement | null>(null);
@@ -1060,6 +1068,13 @@ export default function AxiomBoardApp({ initialSheetId }: { initialSheetId?: str
     } catch {}
   };
 
+  const handleUpdateMiddleClickPan = (enabled: boolean) => {
+    setMiddleClickPan(enabled);
+    try {
+      localStorage.setItem('axiomboard_middle_click_pan', String(enabled));
+    } catch {}
+  };
+
   const insertInlineEquationBox = () => {
     if (!doc) return;
     const pos = findNonOverlappingPos(420, 96);
@@ -1525,6 +1540,7 @@ export default function AxiomBoardApp({ initialSheetId }: { initialSheetId?: str
               eraserMode={eraserMode}
               stylusBindings={stylusBindings}
               doubleClickEquation={doubleClickEquation}
+              middleClickPan={middleClickPan}
               onEffectiveToolChange={setEffectiveTool}
               autoFocusMathTrigger={autoFocusMathTrigger}
               color={color}
@@ -1994,6 +2010,8 @@ export default function AxiomBoardApp({ initialSheetId }: { initialSheetId?: str
           onChangeStylusBindings={handleUpdateStylusBindings}
           doubleClickEquation={doubleClickEquation}
           onChangeDoubleClickEquation={handleUpdateDoubleClickEquation}
+          middleClickPan={middleClickPan}
+          onChangeMiddleClickPan={handleUpdateMiddleClickPan}
           onClose={() => setShowKeybinds(false)}
         />
       )}
