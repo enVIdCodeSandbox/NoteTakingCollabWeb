@@ -56,6 +56,7 @@ interface CanvasViewportProps {
   autoFocusMathTrigger?: { id: string; nonce: number } | null;
   color: string;
   size: number;
+  fixedPenSize?: boolean;
   opacity: number;
   activeLayerId: string;
   readOnly: boolean;
@@ -172,6 +173,7 @@ export function CanvasViewport({
   autoFocusMathTrigger,
   color,
   size,
+  fixedPenSize = false,
   opacity,
   activeLayerId,
   readOnly,
@@ -323,7 +325,8 @@ export function CanvasViewport({
     const rect = stage.getBoundingClientRect();
     const x = clientX - rect.left;
     const y = clientY - rect.top;
-    let diam = Math.max(4, size * viewport.zoom);
+    const effectiveStrokeSize = fixedPenSize ? size : Math.max(0.08, size / Math.max(0.1, viewport.zoom));
+    let diam = Math.max(4, effectiveStrokeSize * viewport.zoom);
     if (isEraser) {
       diam = Math.max(12, size * 1.6) * 2;
       ring.dataset.kind = 'eraser';
@@ -574,7 +577,7 @@ export function CanvasViewport({
             };
           }
         }
-        const nextZoom = Math.max(0.15, Math.min(5, vp.zoom * factor));
+        const nextZoom = Math.max(0.1, Math.min(30, vp.zoom * factor));
         const ratio = nextZoom / vp.zoom;
         return {
           zoom: nextZoom,
@@ -983,12 +986,13 @@ export function CanvasViewport({
     if (INK_TOOLS.has(activeTool)) {
       e.currentTarget.setPointerCapture(e.pointerId);
       const pressure = e.pointerType === 'pen' ? e.pressure || 0.5 : 0.7;
+      const strokeWorldSize = fixedPenSize ? size : Math.max(0.08, size / Math.max(0.1, viewport.zoom));
       const stroke: Stroke = {
         id: `st-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
         layerId: activeLayerId,
         tool: activeTool as Stroke['tool'],
         color,
-        size,
+        size: strokeWorldSize,
         opacity,
         points: [{ x: worldPt.x, y: worldPt.y, p: pressure }],
       };
@@ -1014,7 +1018,7 @@ export function CanvasViewport({
       const newMidX = (pts[0].x + pts[1].x) * 0.5 - rect.left;
       const newMidY = (pts[0].y + pts[1].y) * 0.5 - rect.top;
       const { dist, midX, midY, vp } = pinchRef.current;
-      const nextZoom = Math.max(0.15, Math.min(5, vp.zoom * (newDist / dist)));
+      const nextZoom = Math.max(0.1, Math.min(30, vp.zoom * (newDist / dist)));
       const ratio = nextZoom / vp.zoom;
       setViewport({
         zoom: nextZoom,

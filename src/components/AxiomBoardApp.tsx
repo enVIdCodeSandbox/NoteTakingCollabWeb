@@ -179,6 +179,14 @@ export default function AxiomBoardApp({ initialSheetId }: { initialSheetId?: str
       return true;
     }
   });
+  const [fixedPenSize, setFixedPenSize] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    try {
+      return localStorage.getItem('axiomboard_fixed_pen_size') === 'true';
+    } catch {
+      return false;
+    }
+  });
   const [toast, setToast] = useState('');
 
   const canvasWrapRef = useRef<HTMLDivElement | null>(null);
@@ -351,7 +359,7 @@ export default function AxiomBoardApp({ initialSheetId }: { initialSheetId?: str
     if (saved) {
       const stageW = typeof window !== 'undefined' ? window.innerWidth : 1200;
       const stageH = typeof window !== 'undefined' ? Math.max(300, window.innerHeight - 52) : 748;
-      const z = Math.max(0.15, Math.min(5, saved.zoom || 1));
+      const z = Math.max(0.1, Math.min(30, saved.zoom || 1));
       setViewport({
         x: stageW / 2 - saved.centerX * z,
         y: stageH / 2 - saved.centerY * z,
@@ -431,7 +439,7 @@ export default function AxiomBoardApp({ initialSheetId }: { initialSheetId?: str
     if (!activeNbId) return null;
     const stageW = typeof window !== 'undefined' ? window.innerWidth : 1200;
     const stageH = typeof window !== 'undefined' ? Math.max(300, window.innerHeight - 52) : 748;
-    const z = Math.max(0.15, viewport.zoom || 1);
+    const z = Math.max(0.1, viewport.zoom || 1);
     const centerX = (stageW / 2 - viewport.x) / z;
     const centerY = (stageH / 2 - viewport.y) / z;
     return {
@@ -598,7 +606,7 @@ export default function AxiomBoardApp({ initialSheetId }: { initialSheetId?: str
     const cx = el ? el.clientWidth / 2 : typeof window !== 'undefined' ? window.innerWidth / 2 : 640;
     const cy = el ? el.clientHeight / 2 : typeof window !== 'undefined' ? window.innerHeight / 2 : 400;
     setViewport((v) => {
-      const nextZoom = Math.max(0.2, Math.min(4, v.zoom * factor));
+      const nextZoom = Math.max(0.1, Math.min(30, v.zoom * factor));
       const ratio = nextZoom / v.zoom;
       return {
         zoom: nextZoom,
@@ -1042,6 +1050,13 @@ export default function AxiomBoardApp({ initialSheetId }: { initialSheetId?: str
     setDoubleClickEquation(enabled);
     try {
       localStorage.setItem('axiomboard_dblclick_equation', String(enabled));
+    } catch {}
+  };
+
+  const handleToggleFixedPenSize = (fixed: boolean) => {
+    setFixedPenSize(fixed);
+    try {
+      localStorage.setItem('axiomboard_fixed_pen_size', String(fixed));
     } catch {}
   };
 
@@ -1514,6 +1529,7 @@ export default function AxiomBoardApp({ initialSheetId }: { initialSheetId?: str
               autoFocusMathTrigger={autoFocusMathTrigger}
               color={color}
               size={size}
+              fixedPenSize={fixedPenSize}
               opacity={opacity}
               activeLayerId={activeLayerId}
               readOnly={readOnly}
@@ -1619,6 +1635,8 @@ export default function AxiomBoardApp({ initialSheetId }: { initialSheetId?: str
                 setColor={setColor}
                 size={size}
                 setSize={setSize}
+                fixedPenSize={fixedPenSize}
+                setFixedPenSize={handleToggleFixedPenSize}
                 opacity={opacity}
                 setOpacity={setOpacity}
                 keybinds={keybinds}

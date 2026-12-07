@@ -25,6 +25,8 @@ import {
   Wand2,
   FileUp,
   Target,
+  Lock,
+  Unlock,
 } from 'lucide-react';
 import type { EraserMode, ToolType } from '../types/canvas';
 import type { KeybindActionId, KeybindMap } from '../lib/keybinds';
@@ -52,6 +54,8 @@ interface ToolWheelProps {
   setColor: (c: string) => void;
   size: number;
   setSize: (s: number) => void;
+  fixedPenSize?: boolean;
+  setFixedPenSize?: (fixed: boolean) => void;
   opacity: number;
   setOpacity: (o: number) => void;
   keybinds: KeybindMap;
@@ -106,6 +110,8 @@ export function ToolWheel({
   setColor,
   size,
   setSize,
+  fixedPenSize = false,
+  setFixedPenSize,
   opacity,
   setOpacity,
   keybinds,
@@ -332,6 +338,24 @@ export function ToolWheel({
             onChange={(e) => setSize(Number(e.target.value))}
           />
         </label>
+
+        {setFixedPenSize && (
+          <button
+            type="button"
+            onClick={() => setFixedPenSize(!fixedPenSize)}
+            aria-label={fixedPenSize ? 'Fixed Pen Size (click to scale with view)' : 'View-Scaled Pen Size (click to fix world size)'}
+            title={
+              fixedPenSize
+                ? 'Fixed world pen size (does not change when zooming). Click to scale with view.'
+                : 'Pen size scales with zoom view. Click to keep pen size fixed.'
+            }
+            className={`ab-btn ab-btn--xs ${fixedPenSize ? 'ab-btn--primary' : 'ab-btn--ghost'}`}
+            style={{ padding: '2px 7px', fontSize: 11, gap: 4, borderRadius: 999 }}
+          >
+            {fixedPenSize ? <Lock size={11} /> : <Unlock size={11} />}
+            <span>{fixedPenSize ? 'Fixed' : 'View'}</span>
+          </button>
+        )}
 
         <label className="ab-palette-bar__slider">
           <span style={{ width: 34 }}>{Math.round(opacity * 100)}%</span>
