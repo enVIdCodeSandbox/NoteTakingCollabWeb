@@ -45,7 +45,15 @@ import {
   closeRoomSockets,
   getActiveWsClients,
 } from './ws.ts';
-import { applyOpsToDoc, type CollabOp } from '../src/lib/docOps.ts';
+import {
+  applyOpsHot,
+  evictDeletedNotebook,
+  getHotIfLoaded,
+  getHotNotebook,
+  renameNotebookHot,
+  updateShareRoleHot,
+} from './docStore.ts';
+import { type CollabOp } from '../src/lib/docOps.ts';
 import { recognizeInkStrokesOffline } from '../src/lib/inkToMath.ts';
 
 process.on('unhandledRejection', (reason) => {
@@ -543,28 +551,43 @@ async function bootstrap() {
 
     const all = [...owned, ...shared]
       .map((r: any) => {
+        const hot = getHotIfLoaded(r.id);
         let template: string | undefined;
         let mode: string | undefined;
         let strokeCount = 0;
         let objectCount = 0;
         let pageCount = 1;
-        try {
-          const parsed = JSON.parse(r.content_json || '{}');
-          template = parsed.template;
-          mode = parsed.mode;
-          strokeCount = Array.isArray(parsed.strokes) ? parsed.strokes.length : 0;
-          objectCount = Array.isArray(parsed.objects) ? parsed.objects.length : 0;
-          pageCount = typeof parsed.pageCount === 'number' ? parsed.pageCount : 1;
-        } catch {}
+        let title = r.title;
+        let shareRole = r.share_role;
+        let updatedAt = r.updated_at;
+        if (hot) {
+          title = hot.title;
+          shareRole = hot.shareRole;
+          updatedAt = hot.updatedAt;
+          template = hot.doc.template;
+          mode = hot.doc.mode;
+          strokeCount = Array.isArray(hot.doc.strokes) ? hot.doc.strokes.length : 0;
+          objectCount = Array.isArray(hot.doc.objects) ? hot.doc.objects.length : 0;
+          pageCount = typeof hot.doc.pageCount === 'number' ? hot.doc.pageCount : 1;
+        } else {
+          try {
+            const parsed = JSON.parse(r.content_json || '{}');
+            template = parsed.template;
+            mode = parsed.mode;
+            strokeCount = Array.isArray(parsed.strokes) ? parsed.strokes.length : 0;
+            objectCount = Array.isArray(parsed.objects) ? parsed.objects.length : 0;
+            pageCount = typeof parsed.pageCount === 'number' ? parsed.pageCount : 1;
+          } catch {}
+        }
         return {
           id: r.id,
-          title: r.title,
+          title,
           ownerId: r.owner_id,
           ownerName: r.owner_name,
           role: r.role,
           shareCode: r.share_code,
-          shareRole: r.share_role,
-          updatedAt: r.updated_at,
+          shareRole,
+          updatedAt,
           template,
           mode,
           strokeCount,
@@ -632,51 +655,40 @@ async function bootstrap() {
       res.status(400).json({ error: 'Document title is required' });
       return;
     }
-    const nb = db.prepare('SELECT owner_id, content_json FROM notebooks WHERE id = ?').get(nbId) as
-      | { owner_id: string; content_json: string }
-      | undefined;
-    if (!nb) {
+    const hot = getHotNotebook(nbId);
+    if (!hot) {
       res.status(404).json({ error: 'Notebook not found' });
       return;
     }
-    if (nb.owner_id !== req.user!.id && !req.user!.isAdmin) {
+    if (hot.ownerId !== req.user!.id && !req.user!.isAdmin) {
       res.status(403).json({ error: 'Only the owner or admin can rename this document' });
       return;
     }
-    const now = Date.now();
-    const doc = JSON.parse(nb.content_json);
-    doc.title = title;
-    doc.updatedAt = now;
-    db.prepare('UPDATE notebooks SET title = ?, content_json = ?, updated_at = ? WHERE id = ?').run(
-      title,
-      JSON.stringify(doc),
-      now,
-      nbId
-    );
-    res.json({ ok: true, id: nbId, title, updatedAt: now });
+    const updated = renameNotebookHot(nbId, title);
+    res.json({ ok: true, id: nbId, title, updatedAt: updated?.updatedAt || Date.now() });
   });
 
   app.get('/api/notebooks/:id', authMiddleware, (req: AuthedRequest, res) => {
     const nbId = String(req.params.id);
-    const nb = db.prepare('SELECT * FROM notebooks WHERE id = ?').get(nbId) as any;
-    if (!nb) {
+    const hot = getHotNotebook(nbId);
+    if (!hot) {
       res.status(404).json({ error: 'Notebook not found' });
       return;
     }
 
     let role: 'owner' | 'editor' | 'commenter' | 'viewer' | null = null;
     if (req.user!.isGuest) {
-      if (req.user!.guestNotebookId === nb.id && nb.share_role !== 'none') {
-        role = nb.share_role;
+      if (req.user!.guestNotebookId === hot.id && hot.shareRole !== 'none') {
+        role = hot.shareRole as any;
       }
-    } else if (req.user!.isAdmin || nb.owner_id === req.user!.id) {
+    } else if (req.user!.isAdmin || hot.ownerId === req.user!.id) {
       role = 'owner';
     } else {
       const collab = db
         .prepare('SELECT role FROM notebook_collaborators WHERE notebook_id = ? AND user_id = ?')
-        .get(nb.id, req.user!.id) as { role: 'editor' | 'viewer' | 'commenter' } | undefined;
+        .get(hot.id, req.user!.id) as { role: 'editor' | 'viewer' | 'commenter' } | undefined;
       if (collab) role = collab.role;
-      else if (nb.share_role !== 'none') role = nb.share_role;
+      else if (hot.shareRole !== 'none') role = hot.shareRole as any;
     }
 
     if (!role) {
@@ -684,11 +696,13 @@ async function bootstrap() {
       return;
     }
 
+    const metaOnly = req.query.metaOnly === '1';
     res.json({
       role,
-      shareCode: req.user!.isGuest ? '' : nb.share_code,
-      shareRole: nb.share_role,
-      document: JSON.parse(nb.content_json),
+      shareCode: req.user!.isGuest ? '' : hot.shareCode,
+      shareRole: hot.shareRole,
+      rev: hot.rev,
+      ...(metaOnly ? {} : { document: hot.doc }),
     });
   });
 
@@ -706,6 +720,7 @@ async function bootstrap() {
       return;
     }
     closeRoomSockets(nbId, 'Sheet deleted');
+    evictDeletedNotebook(nbId);
     db.prepare('DELETE FROM notebooks WHERE id = ?').run(nbId);
     res.json({ ok: true });
   });
@@ -714,27 +729,25 @@ async function bootstrap() {
   app.post('/api/notebooks/:id/ops', authMiddleware, (req: AuthedRequest, res) => {
     const nbId = String(req.params.id);
     const rawOps = Array.isArray(req.body?.ops) ? req.body.ops : [];
-    const nb = db.prepare('SELECT id, owner_id, share_role, content_json FROM notebooks WHERE id = ?').get(nbId) as
-      | { id: string; owner_id: string; share_role: string; content_json: string }
-      | undefined;
-    if (!nb) {
+    const hot = getHotNotebook(nbId);
+    if (!hot) {
       res.status(404).json({ error: 'Notebook not found' });
       return;
     }
 
     let role: 'owner' | 'editor' | 'commenter' | 'viewer' | null = null;
     if (req.user!.isGuest) {
-      if (req.user!.guestNotebookId === nb.id && nb.share_role !== 'none') {
-        role = nb.share_role as any;
+      if (req.user!.guestNotebookId === hot.id && hot.shareRole !== 'none') {
+        role = hot.shareRole as any;
       }
-    } else if (req.user!.isAdmin || nb.owner_id === req.user!.id) {
+    } else if (req.user!.isAdmin || hot.ownerId === req.user!.id) {
       role = 'owner';
     } else {
       const collab = db
         .prepare('SELECT role FROM notebook_collaborators WHERE notebook_id = ? AND user_id = ?')
-        .get(nb.id, req.user!.id) as { role: 'editor' | 'commenter' | 'viewer' } | undefined;
+        .get(hot.id, req.user!.id) as { role: 'editor' | 'commenter' | 'viewer' } | undefined;
       if (collab) role = collab.role;
-      else if (nb.share_role !== 'none') role = nb.share_role as any;
+      else if (hot.shareRole !== 'none') role = hot.shareRole as any;
     }
 
     if (!role || role === 'viewer') {
@@ -757,19 +770,11 @@ async function bootstrap() {
       return;
     }
 
-    const updatedAt = Date.now();
-    const doc = applyOpsToDoc(JSON.parse(nb.content_json), ops);
-    doc.updatedAt = updatedAt;
-    db.prepare('UPDATE notebooks SET title = ?, content_json = ?, updated_at = ? WHERE id = ?').run(
-      doc.title || 'Untitled',
-      JSON.stringify(doc),
-      updatedAt,
-      nbId
-    );
+    const updated = applyOpsHot(nbId, ops);
     for (const op of ops) {
       broadcastNotebookOp(nbId, op);
     }
-    res.json({ ok: true, applied: ops.length, updatedAt });
+    res.json({ ok: true, applied: ops.length, rev: updated?.rev, updatedAt: updated?.updatedAt || Date.now() });
   });
 
   app.post('/api/notebooks/join', authMiddleware, (req: AuthedRequest, res) => {
@@ -808,7 +813,7 @@ async function bootstrap() {
     const shareRole = ['none', 'viewer', 'commenter', 'editor'].includes(req.body?.shareRole)
       ? req.body.shareRole
       : 'editor';
-    db.prepare('UPDATE notebooks SET share_role = ? WHERE id = ?').run(shareRole, nbId);
+    updateShareRoleHot(nbId, shareRole);
     res.json({ ok: true, shareRole });
   });
 
@@ -958,11 +963,9 @@ async function bootstrap() {
     const url = `/api/media/${id}/${encodeURIComponent(savedFilename)}`;
 
     if (autoInsert && notebookId) {
-      const nb = db.prepare('SELECT content_json FROM notebooks WHERE id = ?').get(notebookId) as
-        | { content_json: string }
-        | undefined;
-      if (nb) {
-        const doc = JSON.parse(nb.content_json);
+      const hot = getHotNotebook(notebookId);
+      if (hot) {
+        const doc = hot.doc;
         const baseObj = {
           id: `${category}-${crypto.randomUUID().slice(0, 8)}`,
           layerId: doc.layers?.[0]?.id || 'layer-bg',
@@ -980,13 +983,7 @@ async function bootstrap() {
               ? { ...baseObj, type: 'image', width: 480, height: 360, alt: savedFilename }
               : { ...baseObj, type: 'file', width: 320, height: 84, mimeType, sizeBytes: buffer.length };
 
-        doc.objects = [...(doc.objects || []), newObj];
-        doc.updatedAt = Date.now();
-        db.prepare('UPDATE notebooks SET content_json = ?, updated_at = ? WHERE id = ?').run(
-          JSON.stringify(doc),
-          doc.updatedAt,
-          notebookId
-        );
+        applyOpsHot(notebookId, [{ kind: 'upsert-object', object: newObj as any }]);
         broadcastObjectInserted(notebookId, newObj);
       }
     }
@@ -1232,23 +1229,35 @@ async function bootstrap() {
       .all() as any[];
 
     const notebooks = nbRows.map((n) => {
+      const hot = getHotIfLoaded(n.id);
       let strokeCount = 0;
       let objectCount = 0;
-      try {
-        const parsed = JSON.parse(n.content_json);
-        strokeCount = Array.isArray(parsed.strokes) ? parsed.strokes.length : 0;
-        objectCount = Array.isArray(parsed.objects) ? parsed.objects.length : 0;
-      } catch {}
+      let title = n.title;
+      let shareRole = n.share_role;
+      let updatedAt = n.updated_at;
+      if (hot) {
+        title = hot.title;
+        shareRole = hot.shareRole;
+        updatedAt = hot.updatedAt;
+        strokeCount = Array.isArray(hot.doc.strokes) ? hot.doc.strokes.length : 0;
+        objectCount = Array.isArray(hot.doc.objects) ? hot.doc.objects.length : 0;
+      } else {
+        try {
+          const parsed = JSON.parse(n.content_json);
+          strokeCount = Array.isArray(parsed.strokes) ? parsed.strokes.length : 0;
+          objectCount = Array.isArray(parsed.objects) ? parsed.objects.length : 0;
+        } catch {}
+      }
       return {
         id: n.id,
-        title: n.title,
+        title,
         ownerId: n.owner_id,
         ownerUsername: n.owner_username,
         ownerEmail: n.owner_email,
         ownerDisplayName: n.owner_display_name,
         shareCode: n.share_code,
-        shareRole: n.share_role,
-        updatedAt: n.updated_at,
+        shareRole,
+        updatedAt,
         strokeCount,
         objectCount,
       };
@@ -1327,10 +1336,8 @@ async function bootstrap() {
 
   app.post('/api/admin/notebooks/:id/copy', adminMiddleware, (req: AuthedRequest, res) => {
     const srcId = String(req.params.id);
-    const src = db.prepare('SELECT id, title, content_json FROM notebooks WHERE id = ?').get(srcId) as
-      | { id: string; title: string; content_json: string }
-      | undefined;
-    if (!src) {
+    const hot = getHotNotebook(srcId);
+    if (!hot) {
       res.status(404).json({ error: 'Source sheet not found' });
       return;
     }
@@ -1338,16 +1345,10 @@ async function bootstrap() {
     const newId = crypto.randomUUID();
     const newCode = crypto.randomBytes(4).toString('hex').toUpperCase();
     const now = Date.now();
-    const copyTitle = `${src.title} (Copy)`;
-    let parsedContent: any;
-    try {
-      parsedContent = JSON.parse(src.content_json);
-    } catch {
-      parsedContent = createDefaultNotebookContent(newId, copyTitle);
-    }
+    const copyTitle = `${hot.title} (Copy)`;
+    const parsedContent = structuredClone(hot.doc);
     parsedContent.id = newId;
     parsedContent.title = copyTitle;
-    parsedContent.createdAt = now;
     parsedContent.updatedAt = now;
 
     db.prepare(
@@ -1377,6 +1378,7 @@ async function bootstrap() {
       return;
     }
     closeRoomSockets(nbId, 'Sheet deleted by administrator');
+    evictDeletedNotebook(nbId);
     db.prepare('DELETE FROM notebooks WHERE id = ?').run(nbId);
     res.json({ ok: true });
   });

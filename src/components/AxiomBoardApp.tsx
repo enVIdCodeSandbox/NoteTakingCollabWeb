@@ -44,7 +44,7 @@ import type {
 } from '../types/canvas';
 import { ApiError, api, getStoredToken, sendUserStateBeacon, setStoredToken, type UserNotebookViewState } from '../lib/api';
 import { CollabClient } from '../lib/collab';
-import { applyOpToDoc, type CollabOp } from '../lib/docOps';
+import { applyOpToDoc, diffDocsToOps, type CollabOp } from '../lib/docOps';
 import { renderPdfFileToImages } from '../lib/pdf';
 import { clampRectToPagedBounds, getPageNumberAtWorldY, getPageStride, PAGE_OFFSET_Y } from '../lib/renderer';
 import { interpretHumanMath } from '../lib/mathInterpreter';
@@ -409,13 +409,20 @@ export default function AxiomBoardApp({ initialSheetId }: { initialSheetId?: str
     wsInitNbRef.current = null;
 
     const client = new CollabClient(activeNbId, {
-      onInit: (initDoc, initRole, initPresence) => {
+      onInit: (initDoc, initRole, initPresence, meta) => {
         if (cancelled) return;
+        const firstLoad = wsInitNbRef.current !== activeNbId;
         wsInitNbRef.current = activeNbId;
+        if (meta?.shareCode !== undefined) setShareCode(meta.shareCode);
+        if (meta?.shareRole !== undefined) setShareRole(meta.shareRole);
         setDoc(initDoc);
         setRole(initRole);
         setPeers(initPresence);
         applySavedViewForNotebook(activeNbId, initDoc);
+        if (firstLoad) {
+          setUndoStack([]);
+          setRedoStack([]);
+        }
       },
       onSyncDoc: (nextDoc) => {
         if (!cancelled) setDoc(nextDoc);
@@ -456,28 +463,30 @@ export default function AxiomBoardApp({ initialSheetId }: { initialSheetId?: str
 
     collabRef.current = client;
 
-    api
-      .getNotebook(activeNbId)
-      .then((meta) => {
-        if (cancelled) return;
-        setShareCode(meta.shareCode);
-        setShareRole(meta.shareRole);
-        setRole(meta.role);
-        // Never overwrite fresher WebSocket-synced state with a slower HTTP GET
-        if (wsInitNbRef.current !== activeNbId) {
+    // Only fall back to full HTTP document load if WS doesn't deliver init within 750ms
+    const fallbackTimer = window.setTimeout(() => {
+      if (cancelled || wsInitNbRef.current === activeNbId) return;
+      api
+        .getNotebook(activeNbId)
+        .then((meta) => {
+          if (cancelled || wsInitNbRef.current === activeNbId || !meta.document) return;
+          setShareCode(meta.shareCode);
+          setShareRole(meta.shareRole);
+          setRole(meta.role);
           const reconciled = client.reconcileDoc(meta.document);
           setDoc(reconciled);
           applySavedViewForNotebook(activeNbId, reconciled);
           setUndoStack([]);
           setRedoStack([]);
-        }
-      })
-      .catch((err) => {
-        if (!cancelled) showToast(err.message);
-      });
+        })
+        .catch((err) => {
+          if (!cancelled) showToast(err.message);
+        });
+    }, 750);
 
     return () => {
       cancelled = true;
+      window.clearTimeout(fallbackTimer);
       client.disconnect();
       collabRef.current = null;
     };
@@ -575,9 +584,7 @@ export default function AxiomBoardApp({ initialSheetId }: { initialSheetId?: str
       }
       return ops.reduce(applyOpToDoc, cur);
     });
-    for (const op of ops) {
-      collabRef.current?.sendOp(op);
-    }
+    collabRef.current?.sendOpsBatch(ops);
   }, []);
 
   const handleConvertStrokesToMath = useCallback(
@@ -635,7 +642,10 @@ export default function AxiomBoardApp({ initialSheetId }: { initialSheetId?: str
       const prev = stack[stack.length - 1];
       setRedoStack((r) => [...r, doc]);
       setDoc(prev);
-      collabRef.current?.sendFullDoc(prev);
+      const deltaOps = diffDocsToOps(doc, prev);
+      if (deltaOps.length > 0) {
+        collabRef.current?.sendOpsBatch(deltaOps);
+      }
       return stack.slice(0, -1);
     });
   }, [doc]);
@@ -646,7 +656,10 @@ export default function AxiomBoardApp({ initialSheetId }: { initialSheetId?: str
       const next = stack[stack.length - 1];
       setUndoStack((u) => [...u, doc]);
       setDoc(next);
-      collabRef.current?.sendFullDoc(next);
+      const deltaOps = diffDocsToOps(doc, next);
+      if (deltaOps.length > 0) {
+        collabRef.current?.sendOpsBatch(deltaOps);
+      }
       return stack.slice(0, -1);
     });
   }, [doc]);

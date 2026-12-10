@@ -3,7 +3,13 @@ import type { Server as HttpServer } from 'node:http';
 import crypto from 'node:crypto';
 import { db, saveUserViewState, touchUserLastSeen } from './db.ts';
 import { getUserByToken, parseCookieToken } from './auth.ts';
-import { applyOpToDoc, type CollabOp } from '../src/lib/docOps.ts';
+import { type CollabOp } from '../src/lib/docOps.ts';
+import {
+  applyOpsHot,
+  flushNotebookToDisk,
+  getHotNotebook,
+  replaceDocHot,
+} from './docStore.ts';
 
 type Role = 'owner' | 'editor' | 'commenter' | 'viewer';
 
@@ -143,11 +149,8 @@ export function setupWebSocket(server: HttpServer) {
       return;
     }
 
-    const nb = db
-      .prepare('SELECT id, owner_id, share_role, content_json FROM notebooks WHERE id = ?')
-      .get(notebookId) as { id: string; owner_id: string; share_role: string; content_json: string } | undefined;
-
-    if (!nb) {
+    const hotNb = getHotNotebook(notebookId);
+    if (!hotNb) {
       ws.close(4004, 'Notebook not found');
       return;
     }
@@ -156,11 +159,11 @@ export function setupWebSocket(server: HttpServer) {
     if (user.isGuest) {
       if (
         user.guestNotebookId === notebookId &&
-        (nb.share_role === 'editor' || nb.share_role === 'commenter' || nb.share_role === 'viewer')
+        (hotNb.shareRole === 'editor' || hotNb.shareRole === 'commenter' || hotNb.shareRole === 'viewer')
       ) {
-        role = nb.share_role;
+        role = hotNb.shareRole;
       }
-    } else if (user.isAdmin || nb.owner_id === user.id) {
+    } else if (user.isAdmin || hotNb.ownerId === user.id) {
       role = 'owner';
     } else {
       const collab = db
@@ -168,8 +171,8 @@ export function setupWebSocket(server: HttpServer) {
         .get(notebookId, user.id) as { role: Role } | undefined;
       if (collab) {
         role = collab.role;
-      } else if (nb.share_role === 'editor' || nb.share_role === 'commenter' || nb.share_role === 'viewer') {
-        role = nb.share_role;
+      } else if (hotNb.shareRole === 'editor' || hotNb.shareRole === 'commenter' || hotNb.shareRole === 'viewer') {
+        role = hotNb.shareRole;
       }
     }
 
@@ -207,7 +210,10 @@ export function setupWebSocket(server: HttpServer) {
         type: 'init',
         clientId,
         role,
-        document: JSON.parse(nb.content_json),
+        shareCode: user.isGuest ? '' : hotNb.shareCode,
+        shareRole: hotNb.shareRole,
+        rev: hotNb.rev,
+        document: hotNb.doc,
         presence: getPresenceList(notebookId),
       })
     );
@@ -258,15 +264,13 @@ export function setupWebSocket(server: HttpServer) {
           return;
         }
 
-        const isCommentOp =
-          msg.type === 'op' &&
-          msg.op &&
-          (msg.op.kind === 'upsert-comment' || msg.op.kind === 'delete-comment');
-
-        // Commenters may ONLY perform comment operations
-        if (client.role === 'commenter' && !isCommentOp) {
-          return;
-        }
+        const isAllowedOp = (op: any) => {
+          if (!op || typeof op.kind !== 'string') return false;
+          if (client.role === 'commenter') {
+            return op.kind === 'upsert-comment' || op.kind === 'delete-comment';
+          }
+          return true;
+        };
 
         if (msg.type === 'stroke-live') {
           broadcastToRoom(
@@ -281,49 +285,53 @@ export function setupWebSocket(server: HttpServer) {
           return;
         }
 
+        if (client.role === 'commenter' && (msg.type === 'sync-doc' || (msg.type === 'op' && !isAllowedOp(msg.op)))) {
+          return;
+        }
+
         if (msg.type === 'sync-doc' && msg.document) {
-          const updatedAt = Date.now();
-          const doc = { ...msg.document, updatedAt };
-          db.prepare('UPDATE notebooks SET title = ?, content_json = ?, updated_at = ? WHERE id = ?').run(
-            doc.title || 'Untitled',
-            JSON.stringify(doc),
-            updatedAt,
-            notebookId
-          );
+          const updated = replaceDocHot(notebookId, msg.document);
+          if (!updated) return;
           broadcastToRoom(
             notebookId,
             {
               type: 'sync-doc',
               clientId,
-              document: doc,
+              rev: updated.rev,
+              document: updated.doc,
             },
             clientId
           );
           return;
         }
 
-        if (msg.type === 'op' && msg.op) {
+        if (msg.type === 'ops-batch' && Array.isArray(msg.ops)) {
           if (!client.isGuest) touchUserLastSeen(client.userId);
-          const currentRow = db
-            .prepare('SELECT content_json FROM notebooks WHERE id = ?')
-            .get(notebookId) as { content_json: string } | undefined;
-          if (!currentRow) return;
-          const prevDoc = JSON.parse(currentRow.content_json);
-          const op = msg.op as CollabOp;
-          const doc = applyOpToDoc(prevDoc, op);
+          const allowedEntries = msg.ops.filter((e: any) => e && isAllowedOp(e.op));
+          const opsToApply = allowedEntries.map((e: any) => e.op as CollabOp);
+          if (opsToApply.length === 0) return;
 
-          doc.updatedAt = Date.now();
-          db.prepare('UPDATE notebooks SET title = ?, content_json = ?, updated_at = ? WHERE id = ?').run(
-            doc.title || 'Untitled',
-            JSON.stringify(doc),
-            doc.updatedAt,
-            notebookId
-          );
+          const updated = applyOpsHot(notebookId, opsToApply);
+          if (!updated) return;
+
+          const opIds = allowedEntries.map((e: any) => e.opId).filter((id: any) => typeof id === 'string');
+          if (opIds.length > 0 && client.ws.readyState === WebSocket.OPEN) {
+            client.ws.send(JSON.stringify({ type: 'op-ack', opIds, rev: updated.rev }));
+          }
+          broadcastToRoom(notebookId, { type: 'ops-batch', clientId, rev: updated.rev, ops: opsToApply }, clientId);
+          return;
+        }
+
+        if (msg.type === 'op' && msg.op && isAllowedOp(msg.op)) {
+          if (!client.isGuest) touchUserLastSeen(client.userId);
+          const op = msg.op as CollabOp;
+          const updated = applyOpsHot(notebookId, [op]);
+          if (!updated) return;
 
           if (msg.opId && client.ws.readyState === WebSocket.OPEN) {
-            client.ws.send(JSON.stringify({ type: 'op-ack', opId: msg.opId }));
+            client.ws.send(JSON.stringify({ type: 'op-ack', opId: msg.opId, opIds: [msg.opId], rev: updated.rev }));
           }
-          broadcastToRoom(notebookId, { type: 'op', clientId, op }, clientId);
+          broadcastToRoom(notebookId, { type: 'op', clientId, rev: updated.rev, op }, clientId);
         }
       } catch (err) {
         console.error('[ws] message error:', err);
@@ -336,6 +344,7 @@ export function setupWebSocket(server: HttpServer) {
         room.delete(clientId);
         if (room.size === 0) {
           rooms.delete(notebookId);
+          flushNotebookToDisk(notebookId, 500);
         } else {
           broadcastToRoom(notebookId, {
             type: 'presence',

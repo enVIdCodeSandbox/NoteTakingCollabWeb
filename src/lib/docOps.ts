@@ -119,3 +119,120 @@ export function applyOpsToDoc(doc: NotebookDocument, ops: CollabOp[]): NotebookD
   }
   return next;
 }
+
+const r2 = (n: number) => Math.round(n * 100) / 100;
+
+export function compactStrokeForWire(stroke: Stroke): Stroke {
+  return {
+    ...stroke,
+    points: (stroke.points || []).map((pt) => ({
+      x: r2(pt.x),
+      y: r2(pt.y),
+      p: r2(pt.p),
+    })),
+  };
+}
+
+export function compactOpForWire(op: CollabOp): CollabOp {
+  if (op.kind === 'add-stroke' && op.stroke) {
+    return { kind: 'add-stroke', stroke: compactStrokeForWire(op.stroke) };
+  }
+  if (op.kind === 'add-strokes' && Array.isArray(op.strokes)) {
+    return { kind: 'add-strokes', strokes: op.strokes.map(compactStrokeForWire) };
+  }
+  if (op.kind === 'move-strokes') {
+    return { ...op, dx: r2(op.dx), dy: r2(op.dy) };
+  }
+  return op;
+}
+
+/**
+ * Computes minimal delta ops to transform `fromDoc` into `toDoc` (for light undo/redo sync).
+ */
+export function diffDocsToOps(fromDoc: NotebookDocument, toDoc: NotebookDocument): CollabOp[] {
+  const ops: CollabOp[] = [];
+
+  const fromStrokes = new Map((fromDoc.strokes || []).map((s) => [s.id, s]));
+  const toStrokes = new Map((toDoc.strokes || []).map((s) => [s.id, s]));
+
+  const deletedStrokeIds: string[] = [];
+  for (const id of fromStrokes.keys()) {
+    if (!toStrokes.has(id)) deletedStrokeIds.push(id);
+  }
+  if (deletedStrokeIds.length > 0) {
+    ops.push({ kind: 'delete-strokes', ids: deletedStrokeIds });
+  }
+
+  const upsertedStrokes: Stroke[] = [];
+  for (const [id, st] of toStrokes.entries()) {
+    if (fromStrokes.get(id) !== st) {
+      upsertedStrokes.push(st);
+    }
+  }
+  if (upsertedStrokes.length > 0) {
+    ops.push({ kind: 'add-strokes', strokes: upsertedStrokes });
+  }
+
+  const fromObjs = new Map((fromDoc.objects || []).map((o) => [o.id, o]));
+  const toObjs = new Map((toDoc.objects || []).map((o) => [o.id, o]));
+
+  const deletedObjIds: string[] = [];
+  for (const id of fromObjs.keys()) {
+    if (!toObjs.has(id)) deletedObjIds.push(id);
+  }
+  if (deletedObjIds.length > 0) {
+    ops.push({ kind: 'delete-objects', ids: deletedObjIds });
+  }
+
+  const addedOrUpdatedObjs: CanvasObject[] = [];
+  for (const [id, obj] of toObjs.entries()) {
+    if (fromObjs.get(id) !== obj) {
+      addedOrUpdatedObjs.push(obj);
+    }
+  }
+  if (addedOrUpdatedObjs.length > 0) {
+    ops.push({ kind: 'add-objects', objects: addedOrUpdatedObjs });
+  }
+
+  const fromComments = new Map((fromDoc.comments || []).map((c) => [c.id, c]));
+  const toComments = new Map((toDoc.comments || []).map((c) => [c.id, c]));
+  for (const id of fromComments.keys()) {
+    if (!toComments.has(id)) ops.push({ kind: 'delete-comment', id });
+  }
+  for (const [id, c] of toComments.entries()) {
+    if (fromComments.get(id) !== c) ops.push({ kind: 'upsert-comment', comment: c });
+  }
+
+  if (
+    fromDoc.title !== toDoc.title ||
+    fromDoc.mode !== toDoc.mode ||
+    fromDoc.template !== toDoc.template ||
+    fromDoc.pageSizePreset !== toDoc.pageSizePreset ||
+    fromDoc.pageWidthIn !== toDoc.pageWidthIn ||
+    fromDoc.pageHeightIn !== toDoc.pageHeightIn ||
+    fromDoc.pageWidth !== toDoc.pageWidth ||
+    fromDoc.pageHeight !== toDoc.pageHeight ||
+    fromDoc.pageCount !== toDoc.pageCount ||
+    fromDoc.infinitePages !== toDoc.infinitePages ||
+    fromDoc.seamlessExport !== toDoc.seamlessExport ||
+    fromDoc.layers !== toDoc.layers
+  ) {
+    ops.push({
+      kind: 'update-meta',
+      title: toDoc.title,
+      mode: toDoc.mode,
+      template: toDoc.template,
+      pageSizePreset: toDoc.pageSizePreset,
+      pageWidthIn: toDoc.pageWidthIn,
+      pageHeightIn: toDoc.pageHeightIn,
+      pageWidth: toDoc.pageWidth,
+      pageHeight: toDoc.pageHeight,
+      pageCount: toDoc.pageCount,
+      infinitePages: toDoc.infinitePages,
+      seamlessExport: toDoc.seamlessExport,
+      layers: toDoc.layers,
+    });
+  }
+
+  return ops;
+}

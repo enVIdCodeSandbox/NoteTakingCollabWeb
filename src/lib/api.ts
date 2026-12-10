@@ -230,13 +230,14 @@ export const api = {
       body: JSON.stringify({ title }),
     }),
 
-  getNotebook: (id: string) =>
+  getNotebook: (id: string, opts?: { metaOnly?: boolean }) =>
     request<{
       role: CollaboratorRole;
       shareCode: string;
       shareRole: ShareLinkRole;
-      document: NotebookDocument;
-    }>(`/api/notebooks/${id}`),
+      rev?: number;
+      document?: NotebookDocument;
+    }>(`/api/notebooks/${id}${opts?.metaOnly ? '?metaOnly=1' : ''}`),
 
   deleteNotebook: (id: string) => request<{ ok: boolean }>(`/api/notebooks/${id}`, { method: 'DELETE' }),
 
