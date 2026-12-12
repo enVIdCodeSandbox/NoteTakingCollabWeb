@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Trash2, FileText, Download, Edit3, MessageSquare, CheckCircle2, Sparkles, ExternalLink, Lock, Unlock, Wand2, X, Keyboard, Check, Copy, Camera } from 'lucide-react';
+import { Trash2, FileText, Download, Edit3, MessageSquare, CheckCircle2, Sparkles, ExternalLink, Lock, Unlock, Wand2, X, Keyboard, Check, Copy, Camera, Frame } from 'lucide-react';
 import type {
   CanvasComment,
   CanvasObject,
@@ -210,6 +210,7 @@ export function CanvasViewport({
 }: CanvasViewportProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const inkCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const laserCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const cursorRingRef = useRef<HTMLDivElement | null>(null);
   const [dims, setDims] = useState({ w: 1200, h: 800 });
@@ -653,8 +654,8 @@ export function CanvasViewport({
 
   const drawnStrokeCountRef = useRef(0);
 
-  const renderWorldCanvas = (ctx: CanvasRenderingContext2D) => {
-    drawPaperBackground(ctx, dims.w, dims.h, doc, viewport);
+  const renderInkCanvas = (ctx: CanvasRenderingContext2D) => {
+    ctx.clearRect(0, 0, dims.w, dims.h);
     ctx.translate(viewport.x, viewport.y);
     ctx.scale(viewport.zoom, viewport.zoom);
 
@@ -748,7 +749,7 @@ export function CanvasViewport({
     }
   };
 
-  // Render canvas with stroke frustum culling & zoom-based LOD
+  // Render background paper/grid separately underneath DOM objects
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -761,7 +762,34 @@ export function CanvasViewport({
 
     ctx.save();
     ctx.scale(dpr, dpr);
-    renderWorldCanvas(ctx);
+    drawPaperBackground(ctx, dims.w, dims.h, doc, viewport);
+    ctx.restore();
+  }, [
+    dims,
+    doc.template,
+    doc.mode,
+    doc.pageWidth,
+    doc.pageHeight,
+    doc.pageCount,
+    doc.infinitePages,
+    doc.seamlessExport,
+    viewport,
+  ]);
+
+  // Render ink strokes above DOM objects (so drawing over pasted images renders on top)
+  useEffect(() => {
+    const canvas = inkCanvasRef.current;
+    if (!canvas) return;
+    const dpr = window.devicePixelRatio || 1;
+    canvas.width = dims.w * dpr;
+    canvas.height = dims.h * dpr;
+
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    ctx.save();
+    ctx.scale(dpr, dpr);
+    renderInkCanvas(ctx);
     ctx.restore();
   }, [dims, doc, viewport, viewBounds, remoteLiveStrokes, selectedStrokeSet, selectionBBox]);
 
@@ -775,14 +803,14 @@ export function CanvasViewport({
   };
 
   const redrawImmediate = () => {
-    const canvas = canvasRef.current;
+    const canvas = inkCanvasRef.current;
     if (!canvas) return;
     const dpr = window.devicePixelRatio || 1;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
     ctx.save();
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    renderWorldCanvas(ctx);
+    renderInkCanvas(ctx);
     ctx.restore();
   };
 
@@ -1370,6 +1398,7 @@ export function CanvasViewport({
       className={`ab-canvas-stage ${cursorClass}`}
     >
       <canvas ref={canvasRef} className="ab-canvas-stage__canvas" />
+      <canvas ref={inkCanvasRef} className="ab-canvas-stage__ink" />
       <canvas ref={laserCanvasRef} className="ab-canvas-stage__laser" />
       <div ref={cursorRingRef} className="ab-cursor-ring" />
       {stylusOverrideTool && (
@@ -1390,13 +1419,15 @@ export function CanvasViewport({
           if (layer && !layer.visible) return null;
           const selected = selectedObjId === obj.id;
           const interactive =
-            obj.type === 'simulation' ||
-            obj.type === 'graph' ||
-            obj.type === 'video' ||
-            editingMathId === obj.id ||
-            editingTextId === obj.id ||
-            !isDrawingMode ||
-            selected;
+            obj.type === 'image'
+              ? !isDrawingMode
+              : obj.type === 'simulation' ||
+                obj.type === 'graph' ||
+                obj.type === 'video' ||
+                editingMathId === obj.id ||
+                editingTextId === obj.id ||
+                !isDrawingMode ||
+                selected;
 
           return (
             <div
@@ -1422,7 +1453,7 @@ export function CanvasViewport({
               className={`ab-obj ${selected && obj.type !== 'simulation' && obj.type !== 'graph' ? 'is-selected' : ''}`}
             >
               {obj.type === 'image' && (
-                <div className="ab-obj__img-wrap">
+                <div className={`ab-obj__img-wrap ${obj.showFrame === false ? 'is-frameless' : ''}`}>
                   <img
                     src={obj.src}
                     alt={obj.alt || obj.originalFilename || 'Image'}
@@ -1430,6 +1461,18 @@ export function CanvasViewport({
                   />
                   {obj.originalFilename && <div className="ab-obj__filename">{obj.originalFilename}</div>}
                   <div className="ab-obj__media-actions" onPointerDown={(e) => e.stopPropagation()}>
+                    {!readOnly && (
+                      <button
+                        type="button"
+                        onClick={() => onUpsertObject({ ...obj, showFrame: obj.showFrame === false })}
+                        title={obj.showFrame === false ? 'Add Shadow & Border' : 'Remove Shadow & Border'}
+                        aria-label={obj.showFrame === false ? 'Add Shadow & Border' : 'Remove Shadow & Border'}
+                        className={`ab-btn ab-btn--icon ${obj.showFrame === false ? 'ab-btn--secondary' : 'ab-btn--primary'}`}
+                        style={{ width: 24, height: 24 }}
+                      >
+                        <Frame size={12} />
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => copyImageToClipboard(obj.src, obj.originalFilename || obj.alt)}

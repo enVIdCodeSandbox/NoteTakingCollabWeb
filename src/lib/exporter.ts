@@ -138,7 +138,21 @@ async function compositeDocumentToCanvas(
           const drawH = natH * fit;
           const drawX = obj.x + (obj.width - drawW) * 0.5;
           const drawY = obj.y + (obj.height - drawH) * 0.5;
-          ctx.drawImage(img, drawX, drawY, drawW, drawH);
+          if (obj.showFrame !== false) {
+            ctx.save();
+            ctx.shadowColor = 'rgba(0, 0, 0, 0.36)';
+            ctx.shadowBlur = 14;
+            ctx.shadowOffsetY = 4;
+            ctx.fillStyle = 'rgba(15, 23, 42, 0.45)';
+            ctx.fillRect(obj.x, obj.y, obj.width, obj.height);
+            ctx.restore();
+            ctx.drawImage(img, drawX, drawY, drawW, drawH);
+            ctx.strokeStyle = 'rgba(148, 163, 184, 0.25)';
+            ctx.lineWidth = 1;
+            ctx.strokeRect(obj.x, obj.y, obj.width, obj.height);
+          } else {
+            ctx.drawImage(img, drawX, drawY, drawW, drawH);
+          }
         }
       } else if (obj.type === 'video') {
         // Capture current paused frame if a video element exists in DOM, else render card

@@ -84,6 +84,7 @@ export interface ImageObject extends BaseCanvasObject {
   originalFilename?: string;
   storagePath?: string;
   alt?: string;
+  showFrame?: boolean;
   isPdfPage?: boolean;
   pageNumber?: number;
 }
